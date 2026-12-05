@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="es-MX">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0d6efd" />
+  <meta name="description" content="TechFix Campo - Recepción y diagnóstico técnico offline-first" />
+
+  <!-- PWA Manifest -->
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" href="./assets/icons/icon-192.png" />
+
+  <!-- iOS Safari Support -->
+  <link rel="apple-touch-icon" href="./assets/icons/icon-192.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="TechFix" />
+
+  <title>TechFix Campo</title>
+  <link rel="stylesheet" href="./styles/main.css" />
+</head>
+<body>
+  <!-- App Shell -->
+  <header id="app-header">
+    <div class="header-content">
+      <h1 class="app-title">🔧 TechFix</h1>
+      <span id="sync-status" class="status-badge offline">● Offline</span>
+    </div>
+  </header>
+
+  <nav id="main-nav">
+    <button class="nav-btn active" data-view="recepcion">📋 Recepción</button>
+    <button class="nav-btn" data-view="ordenes">📦 Órdenes</button>
+    <button class="nav-btn" data-view="taller">🏭 Taller</button>
+  </nav>
+
+  <main id="app-view">
+    <section id="view-container">
+      <div class="loading-state">
+        <div class="spinner"></div>
+        <p>Cargando módulo...</p>
+      </div>
+    </section>
+  </main>
+
+  <!-- Modal de Pre-Permiso (UX ético) -->
+  <div id="pre-permission-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-content">
+      <h3 id="modal-title">Permiso necesario</h3>
+      <p id="modal-message"></p>
+      <div class="modal-actions">
+        <button id="modal-cancel" class="btn btn-secondary">Cancelar</button>
+        <button id="modal-accept" class="btn btn-primary">Continuar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast de notificaciones -->
+  <div id="toast-container" aria-live="polite"></div>
+
+  <!-- Módulos JS (orden importa) -->
+  <script src="./js/db-helper.js"></script>
+  <script src="./js/camera-helper.js"></script>
+  <script src="./js/geo-helper.js"></script>
+  <script src="./js/install-helper.js"></script>
+  <script src="./js/app.js"></script>
+
+  <!-- Registro del Service Worker -->
+  <script>
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', function() {
+        navigator.serviceWorker.register('./sw.js')
+          .then(function(registration) {
+            console.log('✅ SW registrado con scope:', registration.scope);
+            
+            // Escuchar mensajes del SW
+            navigator.serviceWorker.addEventListener('message', function(event) {
+              if (event.data && event.data.type) {
+                window.dispatchEvent(new CustomEvent('sw-message', { 
+                  detail: event.data 
+                }));
+              }
+            });
+          })
+          .catch(function(error) {
+            console.error('❌ Fallo en registro del SW:', error);
+          });
+      });
+    } else {
+      console.warn('⚠️ Service Workers no soportados en este navegador');
+    }
+  </script>
+</body>
+</html>
