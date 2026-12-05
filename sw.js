@@ -1,0 +1,468 @@
+/* eslint-disable */
+'use strict';
+
+/**
+ * TechFix Campo - Service Worker
+ * Integrante 1: Arquitectura base, Cache API e instalabilidad.
+ *
+ * Restricciones:
+ * - 100% Vanilla JS, sin Workbox ni librerías externas.
+ * - Cero async / await.
+ * - new Promise(), .then(), .catch(), Promise.all().
+ * - Rutas relativas "./" para GitHub Pages en subruta.
+ *
+ * Estrategias:
+ * - App Shell: Cache First + precache.
+ * - Catálogo de servicios/tarifas/refacciones: Cache First + TTL 12h con x-sw-timestamp.
+ * - Técnicos y clientes: Cache First + TTL 24h con x-sw-timestamp.
+ * - Estatus de órdenes: Network First + fallback a caché.
+ * - Historial/bitácora: Network First + fallback a caché dinámica.
+ * - Caché dinámica limitada FIFO a 25 registros.
+ * - Control básico de cuota: poda FIFO + manejo QuotaExceededError.
+ *
+ * Integrante 3 puede añadir Background Sync en este archivo sin borrar listeners de Integrante 1.
+ */
+
+// Integrante 2 / member 3 helper. No se modifica el archivo del Integrante 3.
+importScripts('./js/db-helper.js');
+
+var CACHE_VERSION = 'v1';
+var SHELL_CACHE = 'techfix-campo-shell-' + CACHE_VERSION;
+var DATA_CACHE = 'techfix-campo-data-' + CACHE_VERSION;
+var HISTORY_CACHE = 'techfix-campo-history-' + CACHE_VERSION;
+var CACHE_PREFIX = 'techfix-campo-';
+
+var MAX_HISTORY_ENTRIES = 25;
+
+var CATALOGO_TTL_MS = 12 * 60 * 60 * 1000; // CatalogoServicios: TTL 12h.
+var TECNICOS_CLIENTES_TTL_MS = 24 * 60 * 60 * 1000; // Técnicos/Clientes: TTL 24h.
+
+var X_SW_TIMESTAMP = 'x-sw-timestamp';
+
+// Precache App Shell. No incluye módulos de Integrante 4; no se tocan.
+var APP_SHELL = [
+  './',
+  './index.html',
+  './manifest.json',
+  './style/main.css',
+  './js/app.js',
+  './js/db-helper.js',
+  './js/camera-helper.js',
+  './js/geo-helper.js',
+  './js/install-helper.js',
+  './assets/icons/icon-192.png',
+  './assets/icons/icon-512.png',
+  './assets/icons/apple-touch-icon.png'
+];
+
+// =========================================================================
+// UTILIDADES DE PROMESAS / CACHE API
+// =========================================================================
+
+function isCacheableResponse(response) {
+  return !!response && (response.ok || response.status === 0);
+}
+
+function responseWithTimestamp(response) {
+  var headers = new Headers(response.headers);
+  headers.set(X_SW_TIMESTAMP, String(Date.now()));
+
+  return new Response(response.body, {
+    status: response.status || 200,
+    statusText: response.statusText || '',
+    headers: headers
+  });
+}
+
+function getTimestamp(response) {
+  var value = response.headers.get(X_SW_TIMESTAMP);
+  var timestamp = value ? Number(value) : NaN;
+  return isFinite(timestamp) ? timestamp : NaN;
+}
+
+function isQuotaError(error) {
+  if (!error) {
+    return false;
+  }
+
+  var name = error.name || '';
+  var message = String(error.message || '').toLowerCase();
+
+  return name === 'QuotaExceededError' ||
+    name === 'QUOTA_EXCEEDED_ERR' ||
+    message.indexOf('quota') !== -1 ||
+    message.indexOf('storage') !== -1;
+}
+
+/**
+ * FIFO: conserva los N registros más recientes.
+ * `cache.keys()` se consume en orden de inserción; al re-put se hace delete antes para mover al final.
+ */
+function trimCacheFIFO(cache, maxEntries) {
+  return cache.keys().then(function (keys) {
+    var excess = keys.length - maxEntries;
+
+    if (excess <= 0) {
+      return Promise.resolve([]);
+    }
+
+    return Promise.all(keys.slice(0, excess).map(function (request) {
+      return cache.delete(request);
+    }));
+  });
+}
+
+/**
+ * Poda todas las cachés propias si el navegador reporta presión de cuota.
+ */
+function evictOnQuota() {
+  return caches.keys().then(function (names) {
+    return Promise.all(names.map(function (name) {
+      if (name.indexOf(CACHE_PREFIX) === 0 && name !== SHELL_CACHE) {
+        return caches.delete(name);
+      }
+
+      return Promise.resolve(false);
+    }));
+  }).catch(function () {
+    return Promise.resolve([]);
+  });
+}
+
+function safeCachePut(cacheName, request, response, maxEntries) {
+  if (!isCacheableResponse(response)) {
+    return Promise.resolve(false);
+  }
+
+  return caches.open(cacheName).then(function (cache) {
+    // Borrar antes de poner mueve la entrada al final (FIFO).
+    return cache.delete(request).then(function () {
+      return cache.put(request, response.clone());
+    }).then(function () {
+      return trimCacheFIFO(cache, maxEntries);
+    }).then(function () {
+      return true;
+    }).catch(function (error) {
+      if (isQuotaError(error)) {
+        return evictOnQuota().then(function () {
+          return caches.open(cacheName);
+        }).then(function (freshCache) {
+          return freshCache.put(request, response.clone()).then(function () {
+            return trimCacheFIFO(freshCache, maxEntries);
+          });
+        }).then(function () {
+          return true;
+        }).catch(function () {
+          // No romper respuesta de red por fallo de caché/quota.
+          return false;
+        });
+      }
+
+      // Fallo de caché no debe romper respuesta de red.
+      return false;
+    });
+  }).catch(function () {
+    return false;
+  });
+}
+
+function cacheFirst(request, cacheName) {
+  return caches.open(cacheName).then(function (cache) {
+    return cache.match(request).then(function (cached) {
+      if (cached) {
+        return cached;
+      }
+
+      return fetch(request).then(function (response) {
+        if (isCacheableResponse(response)) {
+          return safeCachePut(cacheName, request, response, 1000000).then(function () {
+            return response;
+          });
+        }
+
+        return response;
+      }).catch(function () {
+        if (cached) {
+          return cached;
+        }
+
+        if (request.mode === 'navigate') {
+          return caches.open(cacheName).then(function (shellCache) {
+            return shellCache.match('./index.html');
+          }).then(function (shell) {
+            return shell || caches.match('./index.html') || Response.error();
+          });
+        }
+
+        return Response.error();
+      });
+    });
+  }).catch(function () {
+    return caches.match(request).then(function (cached) {
+      return cached || Response.error();
+    });
+  });
+}
+
+function networkFirst(request, cacheName, maxEntries) {
+  var entries = typeof maxEntries === 'number' ? maxEntries : 1000000;
+
+  return caches.open(cacheName).then(function (cache) {
+    return fetch(request).then(function (response) {
+      if (isCacheableResponse(response)) {
+        return safeCachePut(cacheName, request, response, entries).then(function () {
+          return response;
+        });
+      }
+
+      return response;
+    }).catch(function () {
+      return cache.match(request).then(function (cached) {
+        return cached || caches.match(request) || Response.error();
+      });
+    });
+  }).catch(function () {
+    return caches.match(request).then(function (cached) {
+      return cached || Response.error();
+    });
+  });
+}
+
+/**
+ * Cache First con TTL `x-sw-timestamp`.
+ * Si falta red y hay stale cache, se usa stale offline.
+ */
+function cacheFirstWithTTL(request, cacheName, ttlMs) {
+  return caches.open(cacheName).then(function (cache) {
+    return cache.match(request).then(function (cached) {
+      var timestamp = cached ? getTimestamp(cached) : NaN;
+      var fresh = cached && isFinite(timestamp) && (Date.now() - timestamp) < ttlMs;
+
+      if (cached && fresh) {
+        return cached;
+      }
+
+      return fetch(request).then(function (response) {
+        if (isCacheableResponse(response)) {
+          var responseToCache = responseWithTimestamp(response.clone());
+
+          return safeCachePut(cacheName, request, responseToCache, 1000000).then(function () {
+            return responseToCache;
+          });
+        }
+
+        return response;
+      }).catch(function () {
+        if (cached) {
+          return cached;
+        }
+
+        return Response.error();
+      });
+    });
+  }).catch(function () {
+    return Response.error();
+  });
+}
+
+function networkFirstWithHistoryCache(request) {
+  return caches.open(HISTORY_CACHE).then(function (cache) {
+    return fetch(request).then(function (response) {
+      if (isCacheableResponse(response)) {
+        return safeCachePut(HISTORY_CACHE, request, response, MAX_HISTORY_ENTRIES).then(function () {
+          return response;
+        });
+      }
+
+      return response;
+    }).catch(function () {
+      return cache.match(request).then(function (cached) {
+        return cached || Response.error();
+      });
+    });
+  }).catch(function () {
+    return caches.match(request).then(function (cached) {
+      return cached || Response.error();
+    });
+  });
+}
+
+// =========================================================================
+// CLASIFICACIÓN DE RUTAS
+// =========================================================================
+
+function isSameOrigin(url) {
+  return url.origin === self.location.origin;
+}
+
+function pathOf(url) {
+  return (url.pathname || '').toLowerCase();
+}
+
+function isCatalogoRequest(url) {
+  var p = pathOf(url);
+
+  return p.indexOf('catalogo_servicios') !== -1 ||
+    p.indexOf('catalogo') !== -1 ||
+    p.indexOf('tarifas') !== -1 ||
+    p.indexOf('refacciones') !== -1 ||
+    p.indexOf('servicios') !== -1;
+}
+
+function isTecnicosRequest(url) {
+  return pathOf(url).indexOf('tecnicos') !== -1;
+}
+
+function isClientesRequest(url) {
+  return pathOf(url).indexOf('clientes') !== -1;
+}
+
+function isOrderStatusRequest(url) {
+  var p = pathOf(url);
+
+  return p.indexOf('estatus') !== -1 ||
+    p.indexOf('estado') !== -1 ||
+    p.indexOf('ordenes') !== -1 ||
+    p.indexOf('orden-servicio') !== -1 ||
+    p.indexOf('ordenes-servicio') !== -1;
+}
+
+function isHistoryRequest(url) {
+  var p = pathOf(url);
+
+  return p.indexOf('historial') !== -1 ||
+    p.indexOf('bitacora') !== -1 ||
+    p.indexOf('historial-ordenes') !== -1 ||
+    p.indexOf('/historial/') !== -1;
+}
+
+function isAppShellAsset(request) {
+  var url = new URL(request.url);
+  var p = pathOf(url);
+
+  return request.mode === 'navigate' ||
+    p.endsWith('.html') ||
+    p.endsWith('.css') ||
+    p.endsWith('.js') ||
+    p.endsWith('manifest.json') ||
+    p.endsWith('.png') ||
+    p.endsWith('.svg') ||
+    p.endsWith('.ico') ||
+    p === '/' ||
+    p.endsWith('/');
+}
+
+// =========================================================================
+// SERVICE WORKER EVENTS - Integrante 1
+// =========================================================================
+
+self.addEventListener('install', function (event) {
+  event.waitUntil(
+    caches.open(SHELL_CACHE).then(function (cache) {
+      return cache.addAll(APP_SHELL);
+    }).then(function () {
+      return self.skipWaiting();
+    })
+  );
+});
+
+self.addEventListener('activate', function (event) {
+  event.waitUntil(
+    caches.keys().then(function (names) {
+      return Promise.all(names.map(function (name) {
+        if (name.indexOf(CACHE_PREFIX) === 0 &&
+            name !== SHELL_CACHE &&
+            name !== DATA_CACHE &&
+            name !== HISTORY_CACHE) {
+          return caches.delete(name);
+        }
+
+        return Promise.resolve(false);
+      }));
+    }).then(function () {
+      // Poda FIFO defensiva al activar.
+      return caches.open(HISTORY_CACHE).then(function (cache) {
+        return trimCacheFIFO(cache, MAX_HISTORY_ENTRIES);
+      });
+    }).then(function () {
+      return self.clients.claim();
+    })
+  );
+});
+
+self.addEventListener('fetch', function (event) {
+  var request = event.request;
+
+  // No cachear mutaciones. Outbox/Background Sync es responsabilidad del Integrante 3.
+  if (request.method !== 'GET') {
+    return;
+  }
+
+  var url;
+
+  try {
+    url = new URL(request.url);
+  } catch (ignore) {
+    return;
+  }
+
+  // No interceptar cross-origin (CDN, API externa, etc.). Vanilla sin libs externas.
+  if (!isSameOrigin(url)) {
+    return;
+  }
+
+  // App Shell Cache First + fallback offline index.
+  if (isAppShellAsset(request)) {
+    event.respondWith(cacheFirst(request, SHELL_CACHE));
+    return;
+  }
+
+  // Catálogo de servicios / tarifas / refacciones: Cache First + TTL 12h + x-sw-timestamp.
+  if (isCatalogoRequest(url)) {
+    event.respondWith(cacheFirstWithTTL(request, DATA_CACHE, CATALOGO_TTL_MS));
+    return;
+  }
+
+  // Técnicos: Cache First + TTL 24h + x-sw-timestamp.
+  if (isTecnicosRequest(url)) {
+    event.respondWith(cacheFirstWithTTL(request, DATA_CACHE, TECNICOS_CLIENTES_TTL_MS));
+    return;
+  }
+
+  // Clientes: Cache First + TTL 24h + x-sw-timestamp.
+  if (isClientesRequest(url)) {
+    event.respondWith(cacheFirstWithTTL(request, DATA_CACHE, TECNICOS_CLIENTES_TTL_MS));
+    return;
+  }
+
+  // Historial / bitácora: Network First + fallback FIFO 25.
+  if (isHistoryRequest(url)) {
+    event.respondWith(networkFirstWithHistoryCache(request));
+    return;
+  }
+
+  // Estatus de órdenes: Network First + fallback a caché.
+  if (isOrderStatusRequest(url)) {
+    event.respondWith(networkFirst(request, DATA_CACHE, MAX_HISTORY_ENTRIES));
+    return;
+  }
+
+  // Resto same-origin GET: Cache First defensivo.
+  event.respondWith(cacheFirst(request, SHELL_CACHE));
+});
+
+// Mensaje opcional para diagnóstico; no toca Background Sync del Integrante 3.
+self.addEventListener('message', function (event) {
+  if (event.data && event.data.type === 'TECHFIX_GET_CACHE_VERSION') {
+    if (event.ports && event.ports[0]) {
+      event.ports[0].postMessage({
+        type: 'TECHFIX_CACHE_VERSION',
+        version: CACHE_VERSION,
+        shellCache: SHELL_CACHE,
+        dataCache: DATA_CACHE,
+        historyCache: HISTORY_CACHE,
+        maxHistoryEntries: MAX_HISTORY_ENTRIES
+      });
+    }
+  }
+});

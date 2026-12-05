@@ -1,0 +1,898 @@
+/**
+ * TechFix Campo - Integrante 2
+ * Motor de persistencia offline-first con IndexedDB + patrón Outbox Multi-Store.
+ *
+ * Restricciones:
+ * - 100% JavaScript Vanilla.
+ * - Sin librerías externas (idb, Dexie, PouchDB, etc.).
+ * - Cero async / await.
+ * - Toda asincronía usa new Promise, .then(), .catch() y Promise.all().
+ * - Transacciones resuelven únicamente en tx.oncomplete y rechazan en tx.onerror/tx.onabort.
+ *
+ * Object Stores obligatorios:
+ * - catalogo_servicios
+ * - clientes_frecuentes
+ * - outbox_ordenes
+ * - bitacora_taller
+ */
+(function (global) {
+  'use strict';
+
+  var DB_NAME = 'techfix_campo_db';
+  // Versión 2 agrega alias/índices de sincronización sin borrar datos existentes.
+  var DB_VERSION = 2;
+
+  var STORES = {
+    CATALOGO: 'catalogo_servicios',
+    CLIENTES: 'clientes_frecuentes',
+    OUTBOX: 'outbox_ordenes',
+    BITACORA: 'bitacora_taller'
+  };
+
+  var ESTADOS_SYNC = {
+    PENDIENTE: 'pendiente',
+    SINCRONIZADO: 'sincronizado',
+    RECHAZADO: 'rechazado'
+  };
+
+  var ESTATUS_REPARACION = [
+    'recibido',
+    'diagnóstico',
+    'en reparación',
+    'listo',
+    'entregado'
+  ];
+
+  var TIPOS_OPERACION = {
+    CREAR_ORDEN: 'CREAR_ORDEN',
+    ACTUALIZAR_ESTATUS: 'ACTUALIZAR_ESTATUS'
+  };
+
+  var dbInstance = null;
+  var openPromise = null;
+
+  // =========================================================================
+  // UTILIDADES
+  // =========================================================================
+
+  function isNonEmptyString(value) {
+    return typeof value === 'string' && value.trim().length > 0;
+  }
+
+  function cloneJSON(value) {
+    if (value === null || typeof value === 'undefined') {
+      return value === null ? null : undefined;
+    }
+
+    try {
+      return JSON.parse(JSON.stringify(value));
+    } catch (ignore) {
+      return value;
+    }
+  }
+
+  function normalizeSyncEstado(orden) {
+    return orden.estadoSincronizacion || orden.estado || ESTADOS_SYNC.PENDIENTE;
+  }
+
+  function isSynced(orden) {
+    return normalizeSyncEstado(orden) === ESTADOS_SYNC.SINCRONIZADO || orden.originalReceptionLocked === true;
+  }
+
+  function getNumeroSerie(orden) {
+    if (orden && orden.equipo && orden.equipo.numeroSerie) {
+      return String(orden.equipo.numeroSerie).trim();
+    }
+
+    if (orden && orden.numeroSerie) {
+      return String(orden.numeroSerie).trim();
+    }
+
+    return '';
+  }
+
+  function originalReceptionSnapshot(orden, equipo) {
+    return {
+      folioOrden: orden.folioOrden,
+      numeroSerie: equipo.numeroSerie ? String(equipo.numeroSerie).trim() : '',
+      fotosEvidenciaBase64: cloneJSON(equipo.fotosEvidenciaBase64 || orden.fotosEvidenciaBase64 || []),
+      coordenadasIngreso: cloneJSON(orden.coordenadasIngreso || orden.coordenadasAtencion || null),
+      condicionEstetica: equipo.condicionEstetica || '',
+      accesoriosRecibidos: cloneJSON(equipo.accesoriosRecibidos || []),
+      fechaRegistroLocal: orden.fechaRegistroLocal || new Date().toISOString()
+    };
+  }
+
+  // =========================================================================
+  // APERTURA DE IndexedDB + onupgradeneeded
+  // =========================================================================
+
+  function ensureStore(db, tx, storeName, options, indexes) {
+    var store;
+
+    if (!db.objectStoreNames.contains(storeName)) {
+      store = db.createObjectStore(storeName, options);
+    } else {
+      store = tx.objectStore(storeName);
+    }
+
+    for (var i = 0; i < indexes.length; i++) {
+      var index = indexes[i];
+      if (!store.indexNames.contains(index.name)) {
+        store.createIndex(index.name, index.keyPath, { unique: index.unique === true });
+      }
+    }
+  }
+
+  /**
+   * Abre (o reutiliza) la conexión a IndexedDB y crea los 4 Object Stores e índices.
+   * @returns {Promise<IDBDatabase>}
+   */
+  function abrirDB() {
+    if (dbInstance) {
+      return Promise.resolve(dbInstance);
+    }
+
+    if (openPromise) {
+      return openPromise;
+    }
+
+    openPromise = new Promise(function (resolve, reject) {
+      if (!('indexedDB' in global)) {
+        openPromise = null;
+        reject(new Error('IndexedDB no está soportado en este navegador.'));
+        return;
+      }
+
+      var request;
+
+      try {
+        request = global.indexedDB.open(DB_NAME, DB_VERSION);
+      } catch (error) {
+        openPromise = null;
+        reject(error);
+        return;
+      }
+
+      request.onupgradeneeded = function (event) {
+        var db = event.target.result;
+        var tx = event.target.transaction;
+
+        // 1. Catálogo de servicios / tarifas / refacciones.
+        ensureStore(db, tx, STORES.CATALOGO, { keyPath: 'codigoServicio' }, []);
+
+        // 2. Clientes frecuentes.
+        ensureStore(db, tx, STORES.CLIENTES, { keyPath: 'idCliente' }, [
+          { name: 'idx_frecuente', keyPath: 'clienteFrecuente', unique: false }
+        ]);
+
+        // 3. Cola Outbox de órdenes.
+        // Campo principal del MD: estado ('pendiente'/'sincronizado'/'rechazado').
+        // Alias usado por la versión previa: estadoSincronizacion.
+        ensureStore(db, tx, STORES.OUTBOX, { keyPath: 'folioOrden' }, [
+          { name: 'idx_estado', keyPath: 'estado', unique: false },
+          { name: 'idx_estadoSync', keyPath: 'estadoSincronizacion', unique: false },
+          { name: 'idx_numeroSerie', keyPath: 'equipo.numeroSerie', unique: false },
+          { name: 'idx_estatusReparacion', keyPath: 'estatusReparacion', unique: false }
+        ]);
+
+        // 4. Bitácora del taller (historial + base RN-04).
+        ensureStore(db, tx, STORES.BITACORA, { keyPath: 'idBitacora', autoIncrement: true }, [
+          { name: 'idx_folioOrden', keyPath: 'folioOrden', unique: false },
+          { name: 'idx_numeroSerie', keyPath: 'numeroSerie', unique: false },
+          { name: 'idx_estatus', keyPath: 'estatusReparacion', unique: false }
+        ]);
+      };
+
+      request.onsuccess = function (event) {
+        dbInstance = event.target.result;
+
+        dbInstance.onversionchange = function () {
+          try {
+            dbInstance.close();
+          } catch (ignore) { /* noop */ }
+
+          dbInstance = null;
+          openPromise = null;
+        };
+
+        dbInstance.onclose = function () {
+          dbInstance = null;
+          openPromise = null;
+        };
+
+        openPromise = null;
+        resolve(dbInstance);
+      };
+
+      request.onerror = function (event) {
+        openPromise = null;
+        reject((event.target && event.target.error) || new Error('Error al abrir IndexedDB.'));
+      };
+
+      request.onblocked = function () {
+        openPromise = null;
+        reject(new Error('La base de datos está bloqueada por otra pestaña abierta.'));
+      };
+    });
+
+    return openPromise;
+  }
+
+  // =========================================================================
+  // PROMESAS EXPLÍCITAS + TRANSACCIONES ATÓMICAS
+  // =========================================================================
+
+  function requestPromise(request) {
+    return new Promise(function (resolve, reject) {
+      request.onsuccess = function () {
+        resolve(request.result);
+      };
+
+      request.onerror = function () {
+        reject(request.error || new Error('Error en request de IndexedDB.'));
+      };
+    });
+  }
+
+  /**
+   * Ejecuta una transacción y resuelve únicamente cuando tx.oncomplete garantiza persistencia.
+   * Rechaza en tx.onerror, tx.onabort o si el worker lanza error.
+   */
+  function runTransaction(storeNames, mode, worker) {
+    return abrirDB().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var tx;
+        var settled = false;
+
+        try {
+          tx = db.transaction(storeNames, mode);
+        } catch (error) {
+          reject(error);
+          return;
+        }
+
+        function rejectOnce(error) {
+          if (settled) {
+            return;
+          }
+
+          settled = true;
+          reject(error);
+        }
+
+        tx.oncomplete = function () {
+          if (settled) {
+            return;
+          }
+
+          settled = true;
+          resolve();
+        };
+
+        tx.onerror = function (event) {
+          rejectOnce(tx.error || (event.target && event.target.error) || new Error('Error en transacción IndexedDB.'));
+        };
+
+        tx.onabort = function () {
+          rejectOnce(tx.error || new Error('Transacción IndexedDB abortada.'));
+        };
+
+        try {
+          worker(tx);
+        } catch (error) {
+          try {
+            tx.abort();
+          } catch (ignore) { /* noop */ }
+
+          rejectOnce(error);
+        }
+      });
+    });
+  }
+
+  // =========================================================================
+  // CRUD GENÉRICO
+  // =========================================================================
+
+  /**
+   * Helper genérico para leer todos los registros de un Object Store.
+   */
+  function obtenerTodos(storeName) {
+    return abrirDB().then(function (db) {
+      var tx = db.transaction([storeName], 'readonly');
+      var request = tx.objectStore(storeName).getAll();
+      return requestPromise(request).then(function (result) {
+        return result || [];
+      });
+    });
+  }
+
+  /**
+   * Lee un registro por clave primaria.
+   */
+  function obtenerPorClave(storeName, key) {
+    return abrirDB().then(function (db) {
+      var tx = db.transaction([storeName], 'readonly');
+      var request = tx.objectStore(storeName).get(key);
+      return requestPromise(request).then(function (result) {
+        return result || null;
+      });
+    });
+  }
+
+  /**
+   * Inserta/actualiza un registro en una transacción promisificada.
+   */
+  function guardarRegistro(storeName, registro) {
+    return runTransaction([storeName], 'readwrite', function (tx) {
+      tx.objectStore(storeName).put(registro);
+    });
+  }
+
+  /**
+   * Helper genérico para insertar/actualizar un arreglo completo en una sola transacción.
+   * Resuelve únicamente cuando tx.oncomplete garantiza persistencia en disco.
+   */
+  function guardarLote(storeName, items) {
+    if (!Array.isArray(items)) {
+      return Promise.reject(new Error('Se esperaba un arreglo para guardar en ' + storeName));
+    }
+
+    return runTransaction([storeName], 'readwrite', function (tx) {
+      var store = tx.objectStore(storeName);
+
+      for (var i = 0; i < items.length; i++) {
+        store.put(items[i]);
+      }
+    }).then(function () {
+      return { store: storeName, total: items.length };
+    });
+  }
+
+  /**
+   * Borra un registro por clave primaria.
+   */
+  function eliminarRegistro(storeName, key) {
+    return runTransaction([storeName], 'readwrite', function (tx) {
+      tx.objectStore(storeName).delete(key);
+    });
+  }
+
+  // =========================================================================
+  // CATÁLOGO DE SERVICIOS Y CLIENTES FRECUENTES
+  // =========================================================================
+
+  function guardarCatalogoServicios(servicios) {
+    return guardarLote(STORES.CATALOGO, servicios);
+  }
+
+  function obtenerCatalogoServicios() {
+    return obtenerTodos(STORES.CATALOGO);
+  }
+
+  function obtenerCatalogoPorCodigo(codigoServicio) {
+    return obtenerPorClave(STORES.CATALOGO, codigoServicio);
+  }
+
+  function guardarClientes(clientes) {
+    return guardarLote(STORES.CLIENTES, clientes);
+  }
+
+  function obtenerClientes() {
+    return obtenerTodos(STORES.CLIENTES);
+  }
+
+  function obtenerClientePorId(idCliente) {
+    return obtenerPorClave(STORES.CLIENTES, idCliente);
+  }
+
+  // =========================================================================
+  // PATRÓN OUTBOX MULTI-STORE (outbox_ordenes + bitacora_taller)
+  // =========================================================================
+
+  /**
+   * Guarda una nueva orden en outbox_ordenes y registra su ingreso en bitacora_taller
+   * dentro de una única transacción atómica multi-store.
+   *
+   * Estados de sincronización iniciales:
+   * estado = 'pendiente'
+   * estadoSincronizacion = 'pendiente' (alias para compatibilidad con versión previa)
+   *
+   * RN-07:
+   * - impide sobrescribir una orden ya sincronizada;
+   * - guarda snapshot `recepcionOriginal`;
+   * - no edita fotos iniciales, número de serie ni coordenadas de ingreso si la orden ya existe sincronizada.
+   */
+  function guardarNuevaOrden(orden) {
+    if (!orden || typeof orden !== 'object') {
+      return Promise.reject(new Error('Orden inválida.'));
+    }
+
+    if (!isNonEmptyString(orden.folioOrden)) {
+      return Promise.reject(new Error('folioOrden es obligatorio.'));
+    }
+
+    var equipo = orden.equipo || {};
+    var numeroSerie = equipo.numeroSerie || orden.numeroSerie || '';
+
+    if (!isNonEmptyString(String(numeroSerie))) {
+      return Promise.reject(new Error('equipo.numeroSerie es obligatorio.'));
+    }
+
+    return abrirDB().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var tx;
+        var settled = false;
+
+        try {
+          tx = db.transaction([STORES.OUTBOX, STORES.BITACORA], 'readwrite');
+        } catch (error) {
+          reject(error);
+          return;
+        }
+
+        var outboxStore = tx.objectStore(STORES.OUTBOX);
+        var bitacoraStore = tx.objectStore(STORES.BITACORA);
+
+        function rejectOnce(error) {
+          if (settled) {
+            return;
+          }
+
+          settled = true;
+          reject(error);
+        }
+
+        function abortWith(error) {
+          try {
+            tx.abort();
+          } catch (ignore) { /* noop */ }
+
+          rejectOnce(error);
+        }
+
+        var checkReq = outboxStore.get(orden.folioOrden);
+
+        checkReq.onsuccess = function () {
+          var existente = checkReq.result;
+
+          // RN-07: integridad de órdenes ya sincronizadas.
+          if (existente && isSynced(existente)) {
+            abortWith(new Error('RN-07: La orden ' + orden.folioOrden + ' ya está sincronizada y bloqueada contra edición.'));
+            return;
+          }
+
+          var equipoNormalizado = Object.assign({}, equipo, {
+            numeroSerie: String(numeroSerie).trim(),
+            accesoriosRecibidos: equipo.accesoriosRecibidos || [],
+            fotosEvidenciaBase64: equipo.fotosEvidenciaBase64 || orden.fotosEvidenciaBase64 || []
+          });
+
+          var ahora = new Date().toISOString();
+          var registroOutbox = Object.assign({}, orden, {
+            equipo: equipoNormalizado,
+            estatusReparacion: orden.estatusReparacion || 'recibido',
+            estado: ESTADOS_SYNC.PENDIENTE,
+            estadoSincronizacion: ESTADOS_SYNC.PENDIENTE,
+            tipoOperacion: TIPOS_OPERACION.CREAR_ORDEN,
+            fechaRegistroLocal: orden.fechaRegistroLocal || ahora,
+            fechaActualizacion: orden.fechaActualizacion || ahora,
+            recepcionOriginal: originalReceptionSnapshot(orden, equipoNormalizado),
+            originalReceptionLocked: orden.originalReceptionLocked === true
+          });
+
+          var entradaBitacora = {
+            folioOrden: registroOutbox.folioOrden,
+            numeroSerie: equipoNormalizado.numeroSerie,
+            estatusReparacion: registroOutbox.estatusReparacion || 'recibido',
+            idTecnico: registroOutbox.idTecnicoAsignado || null,
+            observacion: 'Recepción registrada en campo',
+            fechaRegistro: ahora
+          };
+
+          try {
+            outboxStore.put(registroOutbox);
+            bitacoraStore.add(entradaBitacora);
+          } catch (error) {
+            abortWith(error);
+          }
+        };
+
+        checkReq.onerror = function () {
+          abortWith(checkReq.error || new Error('Error verificando folioOrden existente.'));
+        };
+
+        tx.oncomplete = function () {
+          if (settled) {
+            return;
+          }
+
+          settled = true;
+          resolve({
+            ok: true,
+            folioOrden: orden.folioOrden,
+            estado: ESTADOS_SYNC.PENDIENTE,
+            estadoSincronizacion: ESTADOS_SYNC.PENDIENTE
+          });
+        };
+
+        tx.onerror = function (event) {
+          rejectOnce(tx.error || (event.target && event.target.error) || new Error('Error al guardar la orden en Outbox.'));
+        };
+
+        tx.onabort = function () {
+          rejectOnce(tx.error || new Error('Transacción Outbox abortada.'));
+        };
+      });
+    });
+  }
+
+  /**
+   * Obtiene órdenes filtradas por estado de sincronización.
+   * @param {string} estado pendiente | sincronizado | rechazado
+   */
+  function obtenerOrdenesPorEstadoSync(estado) {
+    return abrirDB().then(function (db) {
+      var tx = db.transaction([STORES.OUTBOX], 'readonly');
+      var index = tx.objectStore(STORES.OUTBOX).index('idx_estadoSync');
+      var request = index.getAll(estado);
+      return requestPromise(request).then(function (result) {
+        return result || [];
+      });
+    });
+  }
+
+  /**
+   * Alias para consumidores que usan el nombre de campo `estado` del MD.
+   */
+  function obtenerOrdenesPorEstado(estado) {
+    return abrirDB().then(function (db) {
+      var tx = db.transaction([STORES.OUTBOX], 'readonly');
+      var index = tx.objectStore(STORES.OUTBOX).index('idx_estado');
+      var request = index.getAll(estado);
+      return requestPromise(request).then(function (result) {
+        return result || [];
+      });
+    });
+  }
+
+  function obtenerOrdenesPendientes() {
+    return obtenerOrdenesPorEstadoSync(ESTADOS_SYNC.PENDIENTE);
+  }
+
+  function obtenerTodasLasOrdenes() {
+    return obtenerTodos(STORES.OUTBOX);
+  }
+
+  function obtenerOrdenPorFolio(folioOrden) {
+    return obtenerPorClave(STORES.OUTBOX, folioOrden);
+  }
+
+  /**
+   * Actualiza el ciclo de vida de sincronización de una orden en Outbox.
+   * NO modifica datos de recepción original. RN-07.
+   * Cuando pasa a 'sincronizado', marca originalReceptionLocked=true.
+   */
+  function actualizarEstadoSync(folioOrden, nuevoEstado, detalleError) {
+    var estadosValidos = [ESTADOS_SYNC.PENDIENTE, ESTADOS_SYNC.SINCRONIZADO, ESTADOS_SYNC.RECHAZADO];
+
+    if (estadosValidos.indexOf(nuevoEstado) === -1) {
+      return Promise.reject(new Error('Estado de sincronización inválido: ' + nuevoEstado));
+    }
+
+    return abrirDB().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var tx;
+        var settled = false;
+
+        try {
+          tx = db.transaction([STORES.OUTBOX], 'readwrite');
+        } catch (error) {
+          reject(error);
+          return;
+        }
+
+        var store = tx.objectStore(STORES.OUTBOX);
+        var req = store.get(folioOrden);
+
+        function rejectOnce(error) {
+          if (settled) {
+            return;
+          }
+
+          settled = true;
+          reject(error);
+        }
+
+        function abortWith(error) {
+          try {
+            tx.abort();
+          } catch (ignore) { /* noop */ }
+
+          rejectOnce(error);
+        }
+
+        req.onsuccess = function () {
+          var orden = req.result;
+
+          if (!orden) {
+            abortWith(new Error('Orden no encontrada: ' + folioOrden));
+            return;
+          }
+
+          // RN-07: sólo se tocan campos de sincronización, no recepción original.
+          orden.estado = nuevoEstado;
+          orden.estadoSincronizacion = nuevoEstado;
+          orden.fechaUltimaSync = new Date().toISOString();
+
+          if (nuevoEstado === ESTADOS_SYNC.SINCRONIZADO) {
+            orden.originalReceptionLocked = true;
+          }
+
+          if (detalleError) {
+            orden.ultimoErrorSync = detalleError;
+          } else {
+            delete orden.ultimoErrorSync;
+          }
+
+          try {
+            store.put(orden);
+          } catch (error) {
+            abortWith(error);
+          }
+        };
+
+        req.onerror = function () {
+          abortWith(req.error || new Error('Error leyendo orden para actualizar sync.'));
+        };
+
+        tx.oncomplete = function () {
+          if (settled) {
+            return;
+          }
+
+          settled = true;
+          resolve({ folioOrden: folioOrden, estado: nuevoEstado, estadoSincronizacion: nuevoEstado });
+        };
+
+        tx.onerror = function (event) {
+          rejectOnce(tx.error || (event.target && event.target.error) || new Error('Error al actualizar estado de sincronización.'));
+        };
+
+        tx.onabort = function () {
+          rejectOnce(tx.error || new Error('Transacción de sincronización abortada.'));
+        };
+      });
+    });
+  }
+
+  /**
+   * RN-07: Única mutación permitida sobre orden sincronizada es cambiar estatusReparacion.
+   * Encola la operación en outbox_ordenes y registra el movimiento en bitacora_taller.
+   * NO altera fotos iniciales, número de serie, coordenadas de ingreso ni recepcionOriginal.
+   *
+   * Nota: validaciones de negocio RN-01..RN-06 pertenecen al Integrante 4;
+   * esta función sólo persiste el cambio de estatus de forma atómica.
+   */
+  function actualizarEstatusOrden(folioOrden, nuevoEstatus, observacion, idTecnico) {
+    if (ESTATUS_REPARACION.indexOf(nuevoEstatus) === -1) {
+      return Promise.reject(new Error('estatusReparacion inválido: ' + nuevoEstatus));
+    }
+
+    return abrirDB().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var tx;
+        var settled = false;
+
+        try {
+          tx = db.transaction([STORES.OUTBOX, STORES.BITACORA], 'readwrite');
+        } catch (error) {
+          reject(error);
+          return;
+        }
+
+        var outboxStore = tx.objectStore(STORES.OUTBOX);
+        var bitacoraStore = tx.objectStore(STORES.BITACORA);
+        var req = outboxStore.get(folioOrden);
+
+        function rejectOnce(error) {
+          if (settled) {
+            return;
+          }
+
+          settled = true;
+          reject(error);
+        }
+
+        function abortWith(error) {
+          try {
+            tx.abort();
+          } catch (ignore) { /* noop */ }
+
+          rejectOnce(error);
+        }
+
+        req.onsuccess = function () {
+          var orden = req.result;
+
+          if (!orden) {
+            abortWith(new Error('No existe la orden ' + folioOrden));
+            return;
+          }
+
+          // RN-07: no se modifican fotos, numeroSerie, coordenadas ni recepcionOriginal.
+          orden.estatusReparacion = nuevoEstatus;
+          orden.estado = ESTADOS_SYNC.PENDIENTE;
+          orden.estadoSincronizacion = ESTADOS_SYNC.PENDIENTE;
+          orden.tipoOperacion = TIPOS_OPERACION.ACTUALIZAR_ESTATUS;
+          orden.fechaActualizacion = new Date().toISOString();
+
+          try {
+            outboxStore.put(orden);
+            bitacoraStore.add({
+              folioOrden: folioOrden,
+              numeroSerie: getNumeroSerie(orden),
+              estatusReparacion: nuevoEstatus,
+              idTecnico: idTecnico || orden.idTecnicoAsignado || null,
+              observacion: observacion || 'Cambio de estatus a ' + nuevoEstatus,
+              fechaRegistro: new Date().toISOString()
+            });
+          } catch (error) {
+            abortWith(error);
+          }
+        };
+
+        req.onerror = function () {
+          abortWith(req.error || new Error('Error leyendo orden para actualizar estatus.'));
+        };
+
+        tx.oncomplete = function () {
+          if (settled) {
+            return;
+          }
+
+          settled = true;
+          resolve({ ok: true, folioOrden: folioOrden, estatusReparacion: nuevoEstatus, estado: ESTADOS_SYNC.PENDIENTE, estadoSincronizacion: ESTADOS_SYNC.PENDIENTE });
+        };
+
+        tx.onerror = function (event) {
+          rejectOnce(tx.error || (event.target && event.target.error) || new Error('Error al actualizar estatus de la orden.'));
+        };
+
+        tx.onabort = function () {
+          rejectOnce(tx.error || new Error('Transacción de estatus abortada.'));
+        };
+      });
+    });
+  }
+
+  // =========================================================================
+  // BITÁCORA + RN-04 (REINGRESO POR GARANTÍA < 30 DÍAS)
+  // =========================================================================
+
+  function obtenerBitacoraPorFolio(folioOrden) {
+    return abrirDB().then(function (db) {
+      var tx = db.transaction([STORES.BITACORA], 'readonly');
+      var index = tx.objectStore(STORES.BITACORA).index('idx_folioOrden');
+      var request = index.getAll(folioOrden);
+      return requestPromise(request).then(function (result) {
+        return result || [];
+      });
+    });
+  }
+
+  function obtenerBitacoraPorSerie(numeroSerie) {
+    return abrirDB().then(function (db) {
+      var tx = db.transaction([STORES.BITACORA], 'readonly');
+      var index = tx.objectStore(STORES.BITACORA).index('idx_numeroSerie');
+      var request = index.getAll(String(numeroSerie || '').trim());
+      return requestPromise(request).then(function (result) {
+        return result || [];
+      });
+    });
+  }
+
+  /**
+   * RN-04:
+   * Consulta bitacora_taller por numeroSerie.
+   * Si existe orden previa con estatus 'entregado' para mismo número de serie
+   * con menos de 30 días naturales, devuelve esGarantia=true.
+   *
+   * La aplicación de mano de obra $0.00 / esGarantia en cotización corresponde al Integrante 4;
+   * aquí se entrega el dato persistido verificable.
+   *
+   * @returns {Promise<{esGarantia:boolean,diasTranscurridos:number|null,registroPrevio:object|null}>}
+   */
+  function verificarGarantiaPorSerie(numeroSerie) {
+    var serie = numeroSerie ? String(numeroSerie).trim() : '';
+
+    if (!serie) {
+      return Promise.resolve({ esGarantia: false, diasTranscurridos: null, registroPrevio: null });
+    }
+
+    return obtenerBitacoraPorSerie(serie).then(function (registros) {
+      var ahoraMs = Date.now();
+      var MS_POR_DIA = 1000 * 60 * 60 * 24;
+      var mejorCoincidencia = null;
+      var menorDias = null;
+
+      for (var i = 0; i < registros.length; i++) {
+        var reg = registros[i];
+
+        if (reg.estatusReparacion === 'entregado' && reg.fechaRegistro) {
+          var fechaMs = Date.parse(reg.fechaRegistro);
+
+          if (!isNaN(fechaMs)) {
+            var dias = Math.floor((ahoraMs - fechaMs) / MS_POR_DIA);
+
+            if (dias >= 0 && dias < 30) {
+              if (menorDias === null || dias < menorDias) {
+                menorDias = dias;
+                mejorCoincidencia = reg;
+              }
+            }
+          }
+        }
+      }
+
+      return {
+        esGarantia: mejorCoincidencia !== null,
+        diasTranscurridos: menorDias,
+        registroPrevio: mejorCoincidencia
+      };
+    });
+  }
+
+  function guardarEntradaBitacora(entrada) {
+    return guardarRegistro(STORES.BITACORA, entrada);
+  }
+
+  // =========================================================================
+  // EXPOSICIÓN GLOBAL SEGURA (window + Service Worker)
+  // =========================================================================
+
+  var api = {
+    DB_NAME: DB_NAME,
+    DB_VERSION: DB_VERSION,
+    STORES: STORES,
+    ESTADOS_SYNC: ESTADOS_SYNC,
+    ESTATUS_REPARACION: ESTATUS_REPARACION,
+    TIPOS_OPERACION: TIPOS_OPERACION,
+
+    abrirDB: abrirDB,
+
+    obtenerTodos: obtenerTodos,
+    obtenerPorClave: obtenerPorClave,
+    guardarRegistro: guardarRegistro,
+    guardarLote: guardarLote,
+    eliminarRegistro: eliminarRegistro,
+
+    guardarCatalogoServicios: guardarCatalogoServicios,
+    obtenerCatalogoServicios: obtenerCatalogoServicios,
+    obtenerCatalogoPorCodigo: obtenerCatalogoPorCodigo,
+
+    guardarClientes: guardarClientes,
+    obtenerClientes: obtenerClientes,
+    obtenerClientePorId: obtenerClientePorId,
+
+    guardarNuevaOrden: guardarNuevaOrden,
+    obtenerOrdenesPorEstadoSync: obtenerOrdenesPorEstadoSync,
+    obtenerOrdenesPorEstado: obtenerOrdenesPorEstado,
+    obtenerOrdenesPendientes: obtenerOrdenesPendientes,
+    obtenerTodasLasOrdenes: obtenerTodasLasOrdenes,
+    obtenerOrdenPorFolio: obtenerOrdenPorFolio,
+    actualizarEstadoSync: actualizarEstadoSync,
+    actualizarEstatusOrden: actualizarEstatusOrden,
+
+    obtenerBitacoraPorFolio: obtenerBitacoraPorFolio,
+    obtenerBitacoraPorSerie: obtenerBitacoraPorSerie,
+    verificarGarantiaPorSerie: verificarGarantiaPorSerie,
+    guardarEntradaBitacora: guardarEntradaBitacora
+  };
+
+  // Nombre principal usado por este módulo.
+  global.TechFixDB = api;
+  // Alias para app.js / member3 sin modificar archivos del Integrante 3.
+  global.DBHelper = api;
+})(typeof self !== 'undefined' ? self : window);

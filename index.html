@@ -8,16 +8,17 @@
 
   <!-- PWA Manifest -->
   <link rel="manifest" href="./manifest.json" />
-  <link rel="icon" type="image/png" href="./assets/icons/icon-192.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./assets/icons/icon-192.png" />
+  <link rel="icon" type="image/png" sizes="512x512" href="./assets/icons/icon-512.png" />
 
   <!-- iOS Safari Support -->
-  <link rel="apple-touch-icon" href="./assets/icons/icon-192.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./assets/icons/apple-touch-icon.png" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="TechFix" />
 
   <title>TechFix Campo</title>
-  <link rel="stylesheet" href="./styles/main.css" />
+  <link rel="stylesheet" href="./style/main.css" />
 </head>
 <body>
   <!-- App Shell -->
@@ -42,6 +43,10 @@
       </div>
     </section>
   </main>
+
+  <!-- Cámara iOS-safe para Integrante 3; atributos obligatorios desde App Shell -->
+  <video id="camera-preview" autoplay playsinline muted hidden></video>
+  <canvas id="camera-canvas" hidden></canvas>
 
   <!-- Modal de Pre-Permiso (UX ético) -->
   <div id="pre-permission-modal" class="modal hidden" role="dialog" aria-modal="true">

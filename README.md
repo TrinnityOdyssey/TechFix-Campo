@@ -22,7 +22,7 @@ techfix-campo/
 ├── index.html # App Shell
 ├── manifest.json # PWA manifest
 ├── sw.js # Service Worker
-├── styles/
+├── style/
 │ └── main.css
 ├── assets/
 │ ├── icons/ # 192x192, 512x512
@@ -45,8 +45,12 @@ techfix-campo/
 | Recurso | Estrategia | TTL / Límite |
 |---|---|---|
 | App Shell (HTML, CSS, JS, iconos) | Cache First | Permanente (limpieza en activate) |
-| Catálogo de servicios / técnicos | Cache First + TTL | 12 horas (`x-sw-timestamp`) |
-| Historial de órdenes | Network First + Fallback | FIFO 25 registros |
+| Catálogo de servicios / tarifas / refacciones | Cache First + TTL | 12 horas (`x-sw-timestamp`) |
+| Técnicos | Cache First + TTL | 24 horas (`x-sw-timestamp`) |
+| Clientes | Cache First + TTL | 24 horas (`x-sw-timestamp`) + IndexedDB |
+| Estatus de órdenes | Network First + Fallback | Fallback a caché |
+| Historial de órdenes / bitácora | Network First + Fallback | FIFO 25 registros |
+| Caché dinámica | FIFO + poda de cuota | Máximo 25 registros; poda `QuotaExceededError` |
 
 ## 📱 Instalación
 - **Android/Chrome**: banner automático vía `beforeinstallprompt`
@@ -55,5 +59,5 @@ techfix-campo/
 ## 🚀 Despliegue
 GitHub Pages: `https://<usuario>.github.io/techfix-campo/`
 
-## 📜 Reglas de Negocio Implementadas
-RN-01 a RN-07 (ver documentación del módulo correspondiente).
+## 📜 Reglas de Negocio
+RN-01 a RN-07 son responsabilidad del Integrante 4. Integrante 1 no implementa lógica de negocio; Integrante 2 persiste órdenes, sync state, snapshot `recepcionOriginal`, bitácora y `verificarGarantiaPorSerie`, sin modificar el módulo del Integrante 4.
