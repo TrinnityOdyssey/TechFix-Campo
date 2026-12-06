@@ -10,7 +10,10 @@
  * - Cero async / await.
  * - new Promise(), .then(), .catch(), Promise.all().
  * - Rutas relativas "./" para GitHub Pages en subruta.
- *
+ *Etiqueta <video>
+ compatible con móviles: Inserta <video id="visor-camara" autoplay playsinline muted></video>
+. (El atributo playsinline
+ es indispensable para que iOS/Safari no abra un reproductor en pantalla completa al encender la cámara).
  * Estrategias:
  * - App Shell: Cache First + precache.
  * - Catálogo de servicios/tarifas/refacciones: Cache First + TTL 12h con x-sw-timestamp.
@@ -27,7 +30,7 @@
 importScripts('./js/db-helper.js');
 
 var CACHE_VERSION = 'v1';
-var SHELL_CACHE = 'techfix-campo-shell-' + CACHE_VERSION;
+var SHELL_CACHE = 'techfix-campo-shell-v2';
 var DATA_CACHE = 'techfix-campo-data-' + CACHE_VERSION;
 var HISTORY_CACHE = 'techfix-campo-history-' + CACHE_VERSION;
 var CACHE_PREFIX = 'techfix-campo-';

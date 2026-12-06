@@ -29,6 +29,26 @@
     </div>
   </header>
 
+  <!-- CÓDIGO DE EJEMPLO — AVISO DE CÁMARA EN LA PARTE SUPERIOR.
+       Se muestra aquí, arriba de la navegación, ANTES de pedir permiso. -->
+  <div id="aviso-permiso"
+       class="aviso-etico-card aviso-camara-superior"
+       role="alertdialog"
+       aria-labelledby="aviso-permiso-titulo"
+       aria-describedby="aviso-permiso-descripcion"
+       hidden>
+    <h4 id="aviso-permiso-titulo">🔒 Privacidad y uso de cámara</h4>
+    <p id="aviso-permiso-descripcion">
+      Usaremos la cámara <strong>sólo para mostrar una vista previa local</strong>
+      y tomar las fotos de evidencia del equipo. Las imágenes se guardan en este
+      dispositivo y <strong>no se envían a servidores externos</strong>.
+    </p>
+    <div class="aviso-etico-acciones">
+      <button type="button" id="btn-cancelar-permiso" class="btn btn-secondary">Ahora no</button>
+      <button type="button" id="btn-confirmar-permiso" class="btn btn-primary">Aceptar permiso</button>
+    </div>
+  </div>
+
   <nav id="main-nav">
     <button class="nav-btn active" data-view="recepcion">📋 Recepción</button>
     <button class="nav-btn" data-view="ordenes">📦 Órdenes</button>
@@ -44,56 +64,63 @@
     </section>
   </main>
 
-  <!-- Cámara iOS-safe para Integrante 3; atributos obligatorios desde App Shell -->
-  <video id="camera-preview" autoplay playsinline muted hidden></video>
-  <canvas id="camera-canvas" hidden></canvas>
+  <!-- =====================================================================
+       CÓDIGO DE EJEMPLO — MÓDULO DE CÁMARA (Integrante 3)
+       Implementación de referencia; puede ajustarse al módulo final.
+       Flujo: aviso superior -> permiso -> preview local (sólo al pulsar
+       "encender camara") -> captura.
+       Se deja fuera de #view-container porque app.js sólo reemplaza el
+       contenido del <main>; así el módulo sobrevive al cambio de vista.
+       ===================================================================== -->
+  <section id="camara-section" class="camara-section" aria-labelledby="camara-titulo">
+    <h2 id="camara-titulo" class="camara-titulo">📷 Evidencia fotográfica</h2>
 
-  <!-- Modal de Pre-Permiso (UX ético) -->
-  <div id="pre-permission-modal" class="modal hidden" role="dialog" aria-modal="true">
-    <div class="modal-content">
-      <h3 id="modal-title">Permiso necesario</h3>
-      <p id="modal-message"></p>
-      <div class="modal-actions">
-        <button id="modal-cancel" class="btn btn-secondary">Cancelar</button>
-        <button id="modal-accept" class="btn btn-primary">Continuar</button>
+    <!-- Botón principal: el helper cambia su texto según el permiso.
+         Sin permiso -> "Permitir acceso a camara"; con permiso -> "encender camara".
+         Si el permiso ya existe, muestra la preview anterior. -->
+    <button type="button" id="btn-preparar-camara" class="btn btn-primary">
+      Permitir acceso a camara
+    </button>
+
+    <!-- El aviso ético vive arriba, justo debajo del header (#aviso-permiso). -->
+
+    <!-- Preview en vivo. playsinline es INDISPENSABLE: evita que iOS/Safari
+         abra un reproductor a pantalla completa al encender la cámara. -->
+    <div id="camara-preview-container" class="camara-preview-container" hidden>
+      <video id="visor-camara" autoplay playsinline muted></video>
+      <img id="camara-ultimo-frame" class="camara-video" alt="Última vista previa de la cámara" hidden>
+      <p id="camara-sin-senal" class="camara-sin-senal">Activando cámara…</p>
+      <div class="camara-controles">
+        <button type="button" id="btn-camara-trasera" class="btn btn-secondary">📷 Cámara trasera</button>
+        <button type="button" id="btn-camara-frontal" class="btn btn-secondary">🤳 Cámara frontal</button>
+        <button type="button" id="btn-capturar-foto" class="btn btn-primary">📸 Capturar evidencia</button>
+        <button type="button" id="btn-apagar-camara" class="btn btn-secondary">⏹ Apagar cámara</button>
       </div>
     </div>
-  </div>
+
+    <!-- BOTÓN DE PRUEBA: atajo de desarrollo. Enciende la cámara sin pasar
+         por el aviso; en producción debe usarse sólo btn-preparar-camara. -->
+    <button type="button" id="btn-prueba-camara" class="btn btn-secondary btn-prueba-camara"
+            title="Atajo de prueba para desarrolladores">
+      🧪 Prueba: encender cámara
+    </button>
+
+    <!-- Estado accesible: información de permiso y errores para el usuario. -->
+    <p id="camara-estado" class="camara-estado" role="status" aria-live="polite"></p>
+
+    <!-- Canvas oculto: destino del frame antes de comprimirlo a JPEG/base64 -->
+    <canvas id="camera-canvas" hidden></canvas>
+  </section>
 
   <!-- Toast de notificaciones -->
   <div id="toast-container" aria-live="polite"></div>
 
   <!-- Módulos JS (orden importa) -->
-  <script src="./js/db-helper.js"></script>
-  <script src="./js/camera-helper.js"></script>
-  <script src="./js/geo-helper.js"></script>
-  <script src="./js/install-helper.js"></script>
-  <script src="./js/app.js"></script>
+  <script src="./js/db-helper.js" defer></script>
+  <script src="./js/camera-helper.js" defer></script>
+  <script src="./js/geo-helper.js" defer></script>
+  <script src="./js/install-helper.js" defer></script>
+  <script src="./js/app.js" defer></script>
 
-  <!-- Registro del Service Worker -->
-  <script>
-    if ('serviceWorker' in navigator) {
-      window.addEventListener('load', function() {
-        navigator.serviceWorker.register('./sw.js')
-          .then(function(registration) {
-            console.log('✅ SW registrado con scope:', registration.scope);
-            
-            // Escuchar mensajes del SW
-            navigator.serviceWorker.addEventListener('message', function(event) {
-              if (event.data && event.data.type) {
-                window.dispatchEvent(new CustomEvent('sw-message', { 
-                  detail: event.data 
-                }));
-              }
-            });
-          })
-          .catch(function(error) {
-            console.error('❌ Fallo en registro del SW:', error);
-          });
-      });
-    } else {
-      console.warn('⚠️ Service Workers no soportados en este navegador');
-    }
-  </script>
 </body>
 </html>
