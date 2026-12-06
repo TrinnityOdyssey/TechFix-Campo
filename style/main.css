@@ -358,3 +358,104 @@ body {
 .mb-1 { margin-bottom: 0.5rem; }
 .mb-2 { margin-bottom: 1rem; }
 .mb-3 { margin-bottom: 1.5rem; }
+
+.aviso-etico-card {
+  background-color: #f8f9fa;
+  border: 1px solid #dee2e6;
+  border-left: 4px solid #0d6efd;
+  border-radius: 8px;
+  padding: 16px;
+  margin: 12px 0;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+}
+
+/* Asegura que el atributo HTML [hidden] siempre prevalezca */
+.aviso-etico-card[hidden] {
+  display: none;
+}
+
+/* Aviso de cámara anclado en la parte superior, bajo el header. */
+.aviso-camara-superior {
+  position: relative;
+  z-index: 90;
+  margin: 0.75rem 1rem;
+  border-left-width: 6px;
+}
+
+.aviso-etico-card h4 {
+  margin: 0 0 8px 0;
+  font-size: 1rem;
+  color: #212529;
+}
+
+.aviso-etico-card p {
+  margin: 0 0 14px 0;
+  font-size: 0.9rem;
+  line-height: 1.45;
+  color: #495057;
+}
+
+.aviso-etico-acciones {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* === CÓDIGO DE EJEMPLO — MÓDULO DE CÁMARA (Integrante 3) === */
+.camara-section {
+  margin: 0 1rem 1rem;
+  padding: 1rem;
+  background: var(--white);
+  border: 1px solid var(--gray-300);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+
+.camara-titulo {
+  font-size: 1.05rem;
+  margin-bottom: 0.75rem;
+}
+
+/* El atributo hidden debe ganar siempre, incluso sobre el display de video/canvas. */
+.camara-section [hidden] {
+  display: none !important;
+}
+
+.camara-preview-container {
+  margin-top: 0.75rem;
+}
+
+.camara-video,
+#visor-camara {
+  display: block;
+  width: 100%;
+  max-height: 45vh;
+  object-fit: cover;
+  background: #000;
+  border-radius: var(--radius);
+}
+
+.camara-sin-senal {
+  padding: 1rem;
+  text-align: center;
+  color: var(--gray-600);
+  font-size: 0.9rem;
+}
+
+.camara-controles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+
+.btn-prueba-camara {
+  margin-top: 0.75rem;
+  font-size: 0.85rem;
+}
+
+.camara-estado {
+  margin-top: 0.5rem;
+  min-height: 1.2em;
+  font-size: 0.85rem;
+  color: var(--gray-600);
+}
