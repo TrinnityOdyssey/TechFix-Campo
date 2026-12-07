@@ -38,9 +38,11 @@
        hidden>
     <h4 id="aviso-permiso-titulo">🔒 Privacidad y uso de cámara</h4>
     <p id="aviso-permiso-descripcion">
-      Usaremos la cámara <strong>sólo para mostrar una vista previa local</strong>
-      y tomar las fotos de evidencia del equipo. Las imágenes se guardan en este
-      dispositivo y <strong>no se envían a servidores externos</strong>.
+      Usaremos la cámara <strong>sólo para tomar las fotos de evidencia del equipo</strong>
+      (hasta 3: frontal, trasera y detalle de daño). Estas fotos <strong>protegen el
+      estado estético del equipo</strong> y evitan disputas sobre cómo se recibió.
+      Las imágenes se comprimen en este dispositivo y <strong>no se envían a
+      servidores externos</strong>.
     </p>
     <div class="aviso-etico-acciones">
       <button type="button" id="btn-cancelar-permiso" class="btn btn-secondary">Ahora no</button>
@@ -63,9 +65,10 @@
     </section>
   </main>
 
-  <!-- Módulo de cámara: fuera de #view-container para sobrevivir al cambio de vista.
-       Flujo: aviso superior -> permiso -> vista previa local -> captura. -->
-  <section id="camara-section" class="camara-section" aria-labelledby="camara-titulo">
+  <!-- Módulo de cámara: se monta dinámicamente dentro del apartado de evidencia
+       (Recepción / evidencia de salida). TechFixCamara.ocultar() lo desmonta y
+       detiene los tracks al cambiar de vista. Flujo: aviso -> permiso -> captura. -->
+  <section id="camara-section" class="camara-section" aria-labelledby="camara-titulo" hidden>
     <h2 id="camara-titulo" class="camara-titulo">📷 Evidencia fotográfica</h2>
 
     <!-- Botón principal: el helper cambia su texto según el permiso.

@@ -172,6 +172,11 @@
       return;
     }
 
+    // Mientras la cámara está montada no se reemplaza el DOM que la contiene.
+    if (estado.captura && estado.captura.enVivo) {
+      return;
+    }
+
     var avisoCamara = estado.captura && estado.captura.aviso
       ? renderAvisoCamara()
       : '';
@@ -267,7 +272,12 @@
       '    <strong>Capturar manualmente</strong>',
       '    <small>Municipio, colonia, calle y una referencia o foto de fachada.</small>',
       '  </button>',
-      '</div>'
+      '</div>',
+      '<p class="rc-alt-link">',
+      '  <button type="button" class="rc-link" data-action="recepcion-detallada">',
+      '    ¿Recepción a domicilio con validación RN-03? Abrir recepción detallada',
+      '  </button>',
+      '</p>'
     );
 
     return html.join('');
@@ -770,6 +780,11 @@
         estado.paso = 2;
         render();
         break;
+      case 'recepcion-detallada':
+        if (window.BusinessLogicUI && typeof window.BusinessLogicUI.renderRecepcion === 'function') {
+          window.BusinessLogicUI.renderRecepcion(contenedorActual);
+        }
+        break;
 
       // Paso 2.
       case 'ir-paso-1':
@@ -1168,6 +1183,34 @@
     render();
   }
 
+  function crearHostCamara() {
+    var host = document.getElementById('rc-camara-host');
+
+    if (host) {
+      return host;
+    }
+
+    host = document.createElement('div');
+    host.id = 'rc-camara-host';
+    host.className = 'rc-camara-host';
+
+    if (contenedorActual) {
+      contenedorActual.appendChild(host);
+    } else {
+      document.body.appendChild(host);
+    }
+
+    return host;
+  }
+
+  function removerHostCamara() {
+    var host = document.getElementById('rc-camara-host');
+
+    if (host && host.parentNode) {
+      host.parentNode.removeChild(host);
+    }
+  }
+
   function iniciarCapturaEnVivo(destino) {
     var camara = window.TechFixCamara;
 
@@ -1177,21 +1220,42 @@
 
     estado.captura = { destino: destino, aviso: false, enVivo: true };
 
-    camara.iniciar('environment').then(function () {
-      abrirControlesCamara(destino);
-      render();
+    var host = crearHostCamara();
+    var montaje;
+
+    if (typeof camara.montar === 'function') {
+      montaje = camara.montar(host);
+    } else {
       var seccion = document.getElementById('camara-section');
 
       if (seccion) {
-        seccion.classList.add('camara-overlay-activo');
-        try {
-          seccion.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        } catch (ignore) {
-          seccion.scrollIntoView(true);
-        }
+        host.appendChild(seccion);
+        seccion.hidden = false;
+      }
+
+      montaje = Promise.resolve(!!seccion);
+    }
+
+    montaje.then(function () {
+      return camara.iniciar('environment');
+    }).then(function () {
+      abrirControlesCamara(destino, host);
+
+      try {
+        host.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } catch (ignore) {
+        host.scrollIntoView(true);
       }
     }).catch(function (error) {
       estado.captura = null;
+
+      if (typeof camara.ocultar === 'function') {
+        try {
+          camara.ocultar();
+        } catch (ignore) { /* noop */ }
+      }
+
+      removerHostCamara();
       toast(
         'No se pudo abrir la cámara: ' + (error.message || error) +
         '. Puedes adjuntar una imagen.',
@@ -1201,10 +1265,8 @@
     });
   }
 
-  function abrirControlesCamara(destino) {
-    var seccion = document.getElementById('camara-section');
-
-    if (!seccion) {
+  function abrirControlesCamara(destino, host) {
+    if (!host) {
       return;
     }
 
@@ -1240,7 +1302,7 @@
       }
     });
 
-    seccion.insertBefore(caja, seccion.firstChild);
+    host.insertBefore(caja, host.firstChild);
   }
 
   function capturarFoto(destino) {
@@ -1260,12 +1322,7 @@
   function cerrarCamara() {
     estado.captura = null;
 
-    var seccion = document.getElementById('camara-section');
     var controles = document.getElementById('rc-camara-controles');
-
-    if (seccion) {
-      seccion.classList.remove('camara-overlay-activo');
-    }
 
     if (controles) {
       controles.remove();
@@ -1273,10 +1330,15 @@
 
     if (window.TechFixCamara) {
       try {
-        window.TechFixCamara.detener();
+        if (typeof window.TechFixCamara.ocultar === 'function') {
+          window.TechFixCamara.ocultar();
+        } else {
+          window.TechFixCamara.detener();
+        }
       } catch (ignore) { /* noop */ }
     }
 
+    removerHostCamara();
     render();
     enfocarVista();
   }

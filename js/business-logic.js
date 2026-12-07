@@ -3,6 +3,10 @@
  * Lógica de negocio, cotizador y métricas del taller.
  *
  * Reglas implementadas:
+ * - RN-01: evidencia fotográfica obligatoria (1 a 3 fotos en vivo) en recepción completa.
+ * - RN-02: fotos JPEG comprimidas en canvas a 800 px y calidad 0.7.
+ * - RN-03: validación de visita a domicilio (accuracy <= 50 m, distancia > 200 m,
+ *          nota aclaratoria obligatoria o Plan B manual con calle/colonia).
  * - RN-04: detección automática de garantía por número de serie (< 30 días).
  * - RN-05: cotización exclusiva desde catalogo_servicios y anticipo mínimo del 30%
  *          cuando el total supera $1,500.00 y la orden no es garantía.
@@ -27,6 +31,17 @@
   var UMBRAL_ANTICIPO = 1500;
   var PORCENTAJE_ANTICIPO = 0.30;
   var TOLERANCIA = 0.005;
+
+  // RN-01 / RN-02: evidencia fotográfica.
+  var MIN_FOTOS_RECEPCION = 1;
+  var MAX_FOTOS_RECEPCION = 3;
+  var ANCHO_MAX_FOTO = 800;
+  var CALIDAD_JPEG = 0.7;
+  var ORIGEN_FOTO = 'TechFixCamara';
+
+  // RN-03: servicio de recepción a domicilio.
+  var CODIGO_SERVICIO_DOMICILIO = 'SRV-RECEPCION-DOMICILIO';
+  var NOMBRE_SERVICIO_DOMICILIO = 'Recepción a Domicilio';
 
   var ESTATUS_REPARACION = [
     'recibido',
@@ -133,6 +148,15 @@
       descripcion: 'Limpieza interna, revisión de componentes y pruebas.',
       categoria: 'Servicio',
       costoManoObra: 150,
+      costoRefaccionBase: 0,
+      activo: true
+    },
+    {
+      codigoServicio: CODIGO_SERVICIO_DOMICILIO,
+      nombre: NOMBRE_SERVICIO_DOMICILIO,
+      descripcion: 'Recepción y diagnóstico en sitio con validación de visita (RN-03).',
+      categoria: 'Servicio',
+      costoManoObra: 250,
       costoRefaccionBase: 0,
       activo: true
     }
@@ -643,29 +667,53 @@
   // VALIDACIÓN DE RECEPCIÓN + INTEGRACIÓN SEGURA CON MÓDULO 3
   // =========================================================================
 
+  /** La recepción completa se distingue del registro rápido del Cotizador. */
+  function esRecepcionCompleta(orden) {
+    return !!(orden && (
+      orden.origenRegistro === 'recepcion' ||
+      orden.recepcionCompleta === true
+    ));
+  }
+
+  /** Detecta "Recepción a Domicilio" por código, nombre o tipo de recepción. */
+  function esServicioDomicilio(orden) {
+    if (!orden || typeof orden !== 'object') {
+      return false;
+    }
+
+    var codigo = quitarAcentos(getCodigoServicio(orden)).toLowerCase();
+    var nombreServicio = orden.servicioNombre || (orden.servicio && orden.servicio.nombre);
+    var nombre = quitarAcentos(texto(nombreServicio)).toLowerCase();
+    var tipo = quitarAcentos(texto(orden.tipoRecepcion)).toLowerCase();
+
+    return codigo.indexOf('domicilio') !== -1 ||
+      nombre.indexOf('domicilio') !== -1 ||
+      tipo.indexOf('domicilio') !== -1;
+  }
+
   function revisarIntegraciones(orden, advertencias) {
-    var cameraDisponible = typeof global.CameraHelper !== 'undefined' && global.CameraHelper !== null;
-    var geoDisponible = typeof global.GeoHelper !== 'undefined' && global.GeoHelper !== null;
+    var cameraDisponible = !!(global.TechFixCamara || global.CameraHelper);
+    var geoDisponible = !!(global.TechFixGeo || global.GeoHelper);
     var fotos = getFotos(orden);
     var coordenadas = orden && (orden.coordenadasIngreso || orden.coordenadasAtencion);
 
     if (!cameraDisponible) {
       advertencias.push(
-        'CameraHelper aún no está implementado; la validación de fotos se omite sin bloquear la orden.'
+        'TechFixCamara no está disponible; la evidencia fotográfica no se pudo verificar.'
       );
-    } else if (fotos.length === 0) {
+    } else if (fotos.length === 0 && !esRecepcionCompleta(orden)) {
       advertencias.push(
-        'CameraHelper está disponible, pero la orden no incluye fotos de evidencia inicial.'
+        'TechFixCamara está disponible, pero el registro rápido no incluye fotos de evidencia inicial.'
       );
     }
 
     if (!geoDisponible) {
       advertencias.push(
-        'GeoHelper aún no está implementado; la validación de coordenadas se omite sin bloquear la orden.'
+        'TechFixGeo no está disponible; la validación de coordenadas se omite sin bloquear la orden.'
       );
-    } else if (!coordenadas) {
+    } else if (!coordenadas && !esServicioDomicilio(orden)) {
       advertencias.push(
-        'GeoHelper está disponible, pero la orden no incluye coordenadas de ingreso.'
+        'TechFixGeo está disponible, pero la orden no incluye coordenadas de ingreso.'
       );
     }
 
@@ -677,7 +725,180 @@
     };
   }
 
-  function normalizarOrdenParaGuardar(orden, garantia, cotizacion) {
+  /**
+   * RN-01 / RN-02: en recepción completa exige 1..3 fotos capturadas en vivo
+   * con TechFixCamara, JPEG a 800 px y calidad 0.7. El registro rápido del
+   * Cotizador queda fuera de esta validación para no romper ese flujo.
+   */
+  function validarFotosRecepcion(orden) {
+    var errores = [];
+
+    if (!esRecepcionCompleta(orden)) {
+      return errores;
+    }
+
+    var fotos = getFotos(orden);
+
+    if (fotos.length < MIN_FOTOS_RECEPCION) {
+      errores.push('RN-01: se requiere al menos 1 fotografía capturada en vivo.');
+    }
+    if (fotos.length > MAX_FOTOS_RECEPCION) {
+      errores.push('RN-01: se permiten máximo 3 fotografías (frontal, trasera y detalle de daño).');
+    }
+
+    for (var i = 0; i < fotos.length; i += 1) {
+      var foto = fotos[i];
+
+      if (!foto || typeof foto !== 'object') {
+        errores.push('RN-01: la foto ' + (i + 1) + ' no fue capturada con TechFixCamara.');
+        continue;
+      }
+
+      if (texto(foto.origen) !== ORIGEN_FOTO) {
+        errores.push('RN-01: la foto ' + (i + 1) + ' debe provenir de TechFixCamara.');
+      }
+
+      var base64 = texto(foto.base64);
+      if (!base64 && typeof foto.dataUrl === 'string') {
+        base64 = texto(foto.dataUrl.split(',')[1]);
+      }
+      if (!base64) {
+        errores.push('RN-01: la foto ' + (i + 1) + ' no tiene contenido base64.');
+      }
+
+      if (foto.mimeType && foto.mimeType !== 'image/jpeg') {
+        errores.push('RN-02: la foto ' + (i + 1) + ' debe ser image/jpeg.');
+      }
+
+      var ancho = aNumero(foto.ancho, NaN);
+      if (isFinite(ancho) && ancho > ANCHO_MAX_FOTO) {
+        errores.push('RN-02: la foto ' + (i + 1) + ' supera el ancho máximo de 800 px.');
+      }
+
+      var calidad = aNumero(foto.calidad, NaN);
+      if (isFinite(calidad) && Math.abs(calidad - CALIDAD_JPEG) > TOLERANCIA) {
+        errores.push('RN-02: la foto ' + (i + 1) + ' debe comprimirse con calidad 0.7.');
+      }
+    }
+
+    return errores;
+  }
+
+  /**
+   * RN-03: valida la visita cuando el servicio es "Recepción a Domicilio".
+   * Recalcula con TechFixGeo cuando hay coordenadas crudas; respeta el
+   * resultado de visita-helper.js y exige nota o Plan B según el caso.
+   *
+   * @returns {Promise<{errores:Array,validacion:object|null}>}
+   */
+  function validarVisitaRN03(orden) {
+    if (!esServicioDomicilio(orden)) {
+      return Promise.resolve({ errores: [], validacion: null });
+    }
+
+    var resultado = orden.validacionVisita || orden.visita || {};
+    var errores = [];
+    var precision = aNumero(resultado.precisionMetros, NaN);
+    var planB = resultado.planB || null;
+    var calle = texto(resultado.calle || (planB && planB.calle));
+    var colonia = texto(resultado.colonia || (planB && planB.colonia));
+    var referencia = texto(resultado.referencia || (planB && planB.referencia));
+    var requierePlanB = !resultado.latitud || !resultado.longitud ||
+      resultado.estatus === 'FALLO_GEOLOCALIZACION' ||
+      resultado.requierePlanB === true ||
+      resultado.modo === 'plan_b' ||
+      (isFinite(precision) && precision > 50);
+
+    var validacion = {
+      esDomicilio: true,
+      estatus: texto(resultado.estatus) || null,
+      latitud: aNumero(resultado.latitud, null),
+      longitud: aNumero(resultado.longitud, null),
+      precisionMetros: isFinite(precision) ? precision : null,
+      distanciaMetros: aNumero(resultado.distanciaMetros, null),
+      ubicacion_discrepante: resultado.ubicacion_discrepante === true,
+      requiereNotaAclaratoria: resultado.requiereNotaAclaratoria === true,
+      notaAclaratoria: texto(resultado.notaAclaratoria) || null,
+      planB: null,
+      observacion: texto(resultado.observacion) || null
+    };
+
+    return Promise.resolve()
+      .then(function () {
+        if (requierePlanB) {
+          if (!calle || !colonia) {
+            errores.push(
+              'RN-03: la visita a domicilio falló o no es confiable; captura el Plan B con calle y colonia.'
+            );
+          } else {
+            validacion.planB = { calle: calle, colonia: colonia, referencia: referencia };
+            validacion.estatus = 'REFERENCIA_MANUAL';
+          }
+          return null;
+        }
+
+        var posicion = {
+          latitud: aNumero(resultado.latitud, NaN),
+          longitud: aNumero(resultado.longitud, NaN),
+          precisionMetros: precision,
+          timestamp: resultado.timestamp || Date.now()
+        };
+        var cliente = {
+          idCliente: (resultado.cliente && resultado.cliente.idCliente) || null,
+          nombre: (resultado.cliente && resultado.cliente.nombre) || null,
+          latitudDomicilio: aNumero(
+            resultado.latitudDomicilio ||
+            (orden.cliente && orden.cliente.latitudDomicilio), NaN),
+          longitudDomicilio: aNumero(
+            resultado.longitudDomicilio ||
+            (orden.cliente && orden.cliente.longitudDomicilio), NaN)
+        };
+
+        if (!isFinite(posicion.latitud) || !isFinite(posicion.longitud) ||
+            !isFinite(cliente.latitudDomicilio) || !isFinite(cliente.longitudDomicilio)) {
+          errores.push('RN-03: faltan coordenadas de la visita o del domicilio del cliente.');
+          return null;
+        }
+
+        return invocarSeguro(
+          global.TechFixGeo,
+          'validarVisitaDomiciliaria',
+          [posicion, cliente],
+          null
+        );
+      })
+      .then(function (calculada) {
+        if (calculada) {
+          validacion.estatus = calculada.estatus;
+          validacion.precisionMetros = calculada.precisionMetros;
+          validacion.distanciaMetros = calculada.distanciaMetros;
+          validacion.ubicacion_discrepante = calculada.ubicacion_discrepante === true;
+          validacion.requiereNotaAclaratoria = calculada.requiereNotaAclaratoria === true;
+          validacion.observacion = calculada.observacion || validacion.observacion;
+          validacion.coordenadas = {
+            latitud: calculada.latitud,
+            longitud: calculada.longitud,
+            precisionMetros: calculada.precisionMetros,
+            timestamp: calculada.timestamp
+          };
+        }
+
+        if (validacion.requiereNotaAclaratoria && !validacion.notaAclaratoria) {
+          errores.push(
+            'RN-03: ubicación discrepante (> 200 m con precisión <= 50 m). La nota aclaratoria es obligatoria.'
+          );
+        }
+
+        return { errores: errores, validacion: validacion };
+      })
+      .catch(function (error) {
+        errores.push('RN-03: no se pudo validar la visita (' +
+          (error && error.message ? error.message : String(error)) + ').');
+        return { errores: errores, validacion: validacion };
+      });
+  }
+
+  function normalizarOrdenParaGuardar(orden, garantia, cotizacion, validacionVisita) {
     var copia = clonar(orden) || {};
     var numeroSerie = getNumeroSerie(orden);
     var cliente = getClienteNombre(orden);
@@ -699,7 +920,16 @@
     copia.fallaReportada = falla;
     copia.estatusReparacion = normalizarEstatus(orden.estatusReparacion || 'recibido');
     copia.fotosEvidenciaBase64 = getFotos(orden);
-    copia.coordenadasIngreso = orden.coordenadasIngreso || orden.coordenadasAtencion || null;
+    copia.coordenadasIngreso = (validacionVisita && validacionVisita.coordenadas) ||
+      orden.coordenadasIngreso || orden.coordenadasAtencion || null;
+    copia.origenRegistro = texto(orden.origenRegistro) ||
+      (esRecepcionCompleta(orden) ? 'recepcion' : 'rapido');
+    copia.tipoRecepcion = esServicioDomicilio(orden) ? 'domicilio' : 'taller';
+    copia.validacionVisita = validacionVisita || null;
+    copia.accesoriosRecibidos = (orden.equipo && orden.equipo.accesoriosRecibidos) ||
+      orden.accesoriosRecibidos || [];
+    copia.condicionEstetica = (orden.equipo && orden.equipo.condicionEstetica) ||
+      orden.condicionEstetica || '';
     copia.esGarantia = garantia && garantia.esGarantia === true;
     copia.garantia = clonar(garantia);
     copia.fechaRegistroLocal = orden.fechaRegistroLocal || ahora;
@@ -724,11 +954,11 @@
   }
 
   /**
-   * Valida los campos de recepción y aplica RN-04 / RN-05 antes de persistir.
-   * No lanza errores por la ausencia de CameraHelper o GeoHelper.
+   * Valida la recepción: RN-01/RN-02 en recepción completa, RN-03 en domicilio,
+   * RN-04/RN-05 en cotización y RN-06/RN-07 en el ciclo de estatus.
    *
    * @param {object} orden
-   * @returns {Promise<{valida:boolean,errores:Array,advertencias:Array,garantia:object,cotizacion:object|null,integraciones:object,orden:object}>}
+   * @returns {Promise<{valida:boolean,errores:Array,advertencias:Array,garantia:object,cotizacion:object|null,integraciones:object,validacionVisita:object|null,orden:object}>}
    */
   function validarOrden(orden) {
     return Promise.resolve().then(function () {
@@ -773,6 +1003,7 @@
       }
 
       var integraciones = revisarIntegraciones(orden, advertencias);
+      errores = errores.concat(validarFotosRecepcion(orden));
       var garantia = {
         esGarantia: false,
         diasTranscurridos: null,
@@ -782,6 +1013,7 @@
         fechaEntregaPrevia: null
       };
       var cotizacion = null;
+      var validacionVisita = null;
 
       return detectarGarantia(numeroSerie).then(function (resultadoGarantia) {
         garantia = resultadoGarantia;
@@ -806,6 +1038,11 @@
           errores = errores.concat(validarAnticipo(cotizacion));
         }
 
+        return validarVisitaRN03(orden);
+      }).then(function (visita) {
+        validacionVisita = visita.validacion;
+        errores = errores.concat(visita.errores);
+
         return {
           valida: errores.length === 0,
           errores: errores,
@@ -813,7 +1050,8 @@
           garantia: garantia,
           cotizacion: cotizacion,
           integraciones: integraciones,
-          orden: normalizarOrdenParaGuardar(orden, garantia, cotizacion)
+          validacionVisita: validacionVisita,
+          orden: normalizarOrdenParaGuardar(orden, garantia, cotizacion, validacionVisita)
         };
       });
     });
@@ -1465,7 +1703,13 @@
       DIAS_GARANTIA: DIAS_GARANTIA,
       UMBRAL_ANTICIPO: UMBRAL_ANTICIPO,
       PORCENTAJE_ANTICIPO: PORCENTAJE_ANTICIPO,
-      TOLERANCIA: TOLERANCIA
+      TOLERANCIA: TOLERANCIA,
+      MIN_FOTOS_RECEPCION: MIN_FOTOS_RECEPCION,
+      MAX_FOTOS_RECEPCION: MAX_FOTOS_RECEPCION,
+      ANCHO_MAX_FOTO: ANCHO_MAX_FOTO,
+      CALIDAD_JPEG: CALIDAD_JPEG,
+      CODIGO_SERVICIO_DOMICILIO: CODIGO_SERVICIO_DOMICILIO,
+      NOMBRE_SERVICIO_DOMICILIO: NOMBRE_SERVICIO_DOMICILIO
     },
 
     ESTATUS_REPARACION: ESTATUS_REPARACION,
@@ -1480,6 +1724,10 @@
     detectarGarantia: detectarGarantia,
     calcularCotizacion: calcularCotizacion,
     validarAnticipo: validarAnticipo,
+    esRecepcionCompleta: esRecepcionCompleta,
+    esServicioDomicilio: esServicioDomicilio,
+    validarFotosRecepcion: validarFotosRecepcion,
+    validarVisitaRN03: validarVisitaRN03,
     validarOrden: validarOrden,
     registrarOrden: registrarOrden,
 
