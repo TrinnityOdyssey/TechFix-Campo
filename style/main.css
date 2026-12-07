@@ -400,7 +400,7 @@ body {
   justify-content: flex-end;
 }
 
-/* === CÓDIGO DE EJEMPLO — MÓDULO DE CÁMARA (Integrante 3) === */
+/* === MÓDULO DE CÁMARA (Integrante 3) === */
 .camara-section {
   margin: 0 1rem 1rem;
   padding: 1rem;
@@ -448,14 +448,107 @@ body {
   margin-top: 0.75rem;
 }
 
-.btn-prueba-camara {
-  margin-top: 0.75rem;
-  font-size: 0.85rem;
-}
-
 .camara-estado {
   margin-top: 0.5rem;
   min-height: 1.2em;
   font-size: 0.85rem;
   color: var(--gray-600);
 }
+
+/* === VALIDACIÓN DE VISITA (Integrante 3) === */
+.visita-card {
+  margin-top: 1rem;
+  padding: 1rem;
+  background: var(--white);
+  border: 1px solid var(--gray-300);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+
+.visita-card h3 {
+  font-size: 1.05rem;
+  margin-bottom: 0.5rem;
+}
+
+.visita-card[hidden],
+.visita-card [hidden],
+#view-container [hidden] {
+  display: none !important;
+}
+
+.visita-hint {
+  font-size: 0.85rem;
+  color: var(--gray-600);
+  margin-bottom: 0.75rem;
+}
+
+.visita-label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin-bottom: 0.6rem;
+  font-size: 0.85rem;
+  color: var(--gray-600);
+}
+
+.visita-label input,
+.visita-label select,
+.visita-label textarea {
+  width: 100%;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid var(--gray-300);
+  border-radius: var(--radius);
+  font: inherit;
+  color: var(--gray-900);
+  background-color: var(--white);
+}
+
+.visita-acciones {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+
+.visita-aviso {
+  margin-top: 0.75rem;
+}
+
+.visita-resultado,
+.visita-planb {
+  margin-top: 0.85rem;
+  padding: 0.75rem;
+  border: 1px solid var(--gray-300);
+  border-left: 4px solid var(--success);
+  border-radius: var(--radius);
+  background: var(--gray-100);
+}
+
+.visita-resultado.discrepante {
+  border-left-color: var(--warning);
+}
+
+.visita-resultado-titulo {
+  font-weight: 700;
+  margin-bottom: 0.25rem;
+}
+
+.visita-detalle {
+  font-size: 0.85rem;
+  color: var(--gray-600);
+}
+
+.visita-nota {
+  margin-top: 0.75rem;
+}
+
+.visita-estado {
+  margin-top: 0.75rem;
+  min-height: 1.2em;
+  font-size: 0.85rem;
+  color: var(--gray-600);
+}
+
+.visita-estado.success { color: var(--success); }
+.visita-estado.warning { color: #b26a00; }
+.visita-estado.error { color: var(--danger); }

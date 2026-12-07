@@ -1,11 +1,10 @@
 /**
  * TechFix Campo - Integrante 3
- * CÓDIGO DE EJEMPLO / IMPLEMENTACIÓN DE REFERENCIA.
  * Módulo de hardware: cámara iOS-safe con permiso dinámico, aviso ético,
  * preview local (frontal/trasera) y captura comprimida en canvas.
  *
  * ---------------------------------------------------------------------
- * EJEMPLO DE CÓDIGO (cómo consumir este módulo desde otros archivos):
+ * USO (cómo consumir este módulo desde otros archivos):
  *
  *   // 1) Botón principal: cambia solo entre "Permitir acceso a camara"
  *   //    (sin permiso) y "encender camara" (permiso ya concedido):
@@ -332,7 +331,7 @@ function iniciarCamara(modo) {
       }
 
       actualizarMensajeEstado(mensaje, 'error');
-      throw error; // los llamadores pueden reaccionar; ver EJEMPLO DE CÓDIGO
+      throw error; // los llamadores pueden reaccionar; ver USO al inicio del archivo
     });
 }
 
@@ -373,7 +372,7 @@ function capturar(opciones) {
   return Promise.resolve({ base64: base64, dataUrl: dataUrl, ancho: ancho, alto: alto });
 }
 
-// --- Cableado del App Shell (CÓDIGO DE EJEMPLO) -----------------------
+// --- Cableado del App Shell ------------------------------------------
 
 // Botón principal con texto dinámico:
 //   sin permiso -> "Permitir acceso a camara" (muestra el aviso ético)
@@ -407,11 +406,6 @@ on('btn-confirmar-permiso', 'click', function () {
     .catch(function () { /* error ya mostrado por iniciarCamara */ });
 });
 
-// BOTÓN DE PRUEBA: atajo de desarrollo que omite el aviso ético.
-on('btn-prueba-camara', 'click', function () {
-  iniciarCamara(modoCamaraActual).catch(function () { /* error ya mostrado */ });
-});
-
 // Cámara frontal y trasera explícitas.
 on('btn-camara-trasera', 'click', function () {
   iniciarCamara('environment').catch(function () { /* error ya mostrado */ });
@@ -443,7 +437,7 @@ window.addEventListener('pagehide', detenerCamaraActiva);
 // --- Arranque ---------------------------------------------------------
 consultarPermiso(); // fija el texto del botón y recupera la preview anterior
 
-// --- API pública (ejemplo de exposición global) ------------------------
+// --- API pública -------------------------------------------------------
 window.TechFixCamara = {
   iniciar: iniciarCamara,
   detener: detenerCamaraActiva,
