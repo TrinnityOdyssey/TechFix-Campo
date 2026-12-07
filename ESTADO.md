@@ -1,13 +1,13 @@
 # 📊 Estado actual del proyecto — TechFix Campo
 
 **Fecha:** 07/12/2026
-**Rama:** `develop`
-**Último commit:** `bb416dd` feat(modulo-4): implementa lógica de negocio, cotizador y panel de taller
-**Working tree:** 2 correcciones de integración sin commitear (`sw.js`, `js/app.js`)
-**Historial base:** `bb416dd` Módulo 4 · `fc4cac4` geo completa · `4b3ea54` Merge PR #2 (`fix`) · `5988542` Implementación y correcciones · `5751350` Merge PR #1 (`feature/geo`)
+**Rama:** `develop` (sincronizada con `origin/develop`)
+**Último commit:** `0dc096d` Correciones y revisiones finales
+**Working tree:** limpio (sin cambios sin commitear)
+**Historial reciente:** `0dc096d` ajustes finales y documentación · `bb416dd` Módulo 4 · `ca6b5f0` Merge PR #3 (`feature/sync-geo`) · `fc4cac4` geo completa · `4b3ea54` Merge PR #2 (`fix`)
 
 > Este documento resume el estado real del código frente a lo descrito en `README.md` y `contexto.md`.
-> Última verificación: 07/12/2026 en navegador Chromium con servidor local: **0 errores y 0 advertencias en consola**.
+> Última verificación: 07/12/2026 en navegador Chromium con servidor local (`python -m http.server`): **0 errores y 0 advertencias en consola**, SW activo y controlando la página, **9 archivos JS pasan `node --check`**. README no cambió en el último pull; `contexto.md` se incorporó en `0dc096d`.
 
 ## ✅ Verificado y funcional
 
@@ -38,7 +38,7 @@ La configuración del SW es independiente: `App.configurarMockServidor(config)` 
 
 ## ⚠️ Brechas restantes
 
-1. **RN-01, RN-02 y RN-03.** No están definidas en ningún documento del repositorio ni implementadas; `business-logic.js` sólo cubre RN-04…RN-07.
+1. **RN-01, RN-02 y RN-03.** Se mencionan en `README.md` y `contexto.md`, pero no están definidas ni implementadas; `business-logic.js` cubre únicamente RN-04…RN-07.
 2. **Recepción completa.** La vista Recepción sólo monta la validación de visita; todavía no guarda una orden completa con fotos y GPS. El alta de órdenes existe únicamente en el formulario rápido del Cotizador (sin evidencia fotográfica ni coordenadas).
 3. **Sin backend real.** El "servidor" es el mock configurable; cuando exista un API real, basta con sustituir `TechFixMockServidor.enviarOperacion` manteniendo el contrato de promesas.
 4. **Sin `package.json`, tests automatizados ni lint** dentro del repositorio (la verificación se hizo con `node --check` y pruebas manuales en navegador).
@@ -53,6 +53,7 @@ La configuración del SW es independiente: `App.configurarMockServidor(config)` 
 - Panel de Taller: RN-06 bloquea la entrega con saldo de $830.00 y sin prueba funcional; el cambio a `diagnóstico` se sincroniza y escribe bitácora.
 - Métricas: totales por estatus, ranking de fallas y resumen de cobranza correctos.
 - Visita a domicilio con GPS simulado: resultado `VISITA_CONFORME`.
+- Revisión adicional 07/12: navegación con 4 vistas (Recepción, Órdenes, Cotizador, Taller); cotización OLED de $2,750.00 con anticipo mínimo de $825.00; orden `TF-CONF-1` registrada, sincronizada y con `originalReceptionLocked = true`; RN-06 bloqueó la entrega con saldo de $830.00 y sin prueba funcional; precache del shell con 15 entradas (incluye `business-logic.js`).
 
 ## 🧪 Cómo probar el flujo completo
 
