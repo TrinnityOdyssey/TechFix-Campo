@@ -24,14 +24,18 @@
  * Integrante 3 puede añadir Background Sync en este archivo sin borrar listeners de Integrante 1.
  */
 
-// Integrante 2 / member 3 helper. No se modifica el archivo del Integrante 3.
+// Integrante 3: servidor simulado + persistencia (mismo código que en la página).
+importScripts('./js/mock-server.js');
 importScripts('./js/db-helper.js');
 
-const CACHE_VERSION = 'v1';
-const SHELL_CACHE = 'techfix-campo-shell-v2';
+// Versión de publicación: subir ambas constantes fuerza una nueva instalación
+// del SW en dispositivos que ya tenían la versión anterior.
+const CACHE_VERSION = 'v2';
+const SHELL_CACHE = 'techfix-campo-shell-v3';
 const DATA_CACHE = 'techfix-campo-data-' + CACHE_VERSION;
 const HISTORY_CACHE = 'techfix-campo-history-' + CACHE_VERSION;
 const CACHE_PREFIX = 'techfix-campo-';
+const SYNC_TAG = 'techfix-sync-outbox';
 
 const MAX_HISTORY_ENTRIES = 25;
 
@@ -40,17 +44,20 @@ const TECNICOS_CLIENTES_TTL_MS = 24 * 60 * 60 * 1000; // Técnicos/Clientes: TTL
 
 const X_SW_TIMESTAMP = 'x-sw-timestamp';
 
-// Precache App Shell. No incluye módulos de Integrante 4; no se tocan.
+// Precache App Shell. Incluye todos los módulos cargados por index.html.
 const APP_SHELL = Object.freeze([
   './',
   './index.html',
   './manifest.json',
   './style/main.css',
   './js/app.js',
+  './js/mock-server.js',
   './js/db-helper.js',
   './js/camera-helper.js',
   './js/geo-helper.js',
+  './js/visita-helper.js',
   './js/install-helper.js',
+  './js/business-logic.js',
   './assets/icons/icon-192.png',
   './assets/icons/icon-512.png',
   './assets/icons/apple-touch-icon.png'
@@ -356,6 +363,60 @@ function isAppShellAsset(request) {
 }
 
 // =========================================================================
+// BACKGROUND SYNC - Integrante 3
+// =========================================================================
+
+/** Envía un mensaje a todas las pestañas activas (y no controladas). */
+function notificarClientes(mensaje) {
+  return self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+    .then(function (clientes) {
+      return Promise.all(clientes.map(function (cliente) {
+        try {
+          cliente.postMessage(mensaje);
+        } catch (ignore) { /* una pestaña cerrada no debe romper el sync */ }
+
+        return Promise.resolve(true);
+      }));
+    })
+    .catch(function () {
+      return Promise.resolve([]);
+    });
+}
+
+/**
+ * Ejecuta syncOutbox() y republica los eventos que app.js ya escucha:
+ * SYNC_STARTED -> SYNC_COMPLETED | SYNC_ERROR.
+ */
+function ejecutarSincronizacionDesdeSW() {
+  return notificarClientes({ type: 'SYNC_STARTED', tag: SYNC_TAG, timestamp: Date.now() })
+    .then(function () {
+      return self.DBHelper.syncOutbox();
+    })
+    .then(function (resumen) {
+      return notificarClientes({
+        type: 'SYNC_COMPLETED',
+        tag: SYNC_TAG,
+        summary: resumen,
+        timestamp: Date.now()
+      }).then(function () {
+        return resumen;
+      });
+    })
+    .catch(function (error) {
+      const detalle = error && error.message ? error.message : String(error);
+
+      return notificarClientes({
+        type: 'SYNC_ERROR',
+        tag: SYNC_TAG,
+        error: detalle,
+        timestamp: Date.now()
+      }).then(function () {
+        throw error;
+      });
+    });
+}
+
+// =========================================================================
 // SERVICE WORKER EVENTS - Integrante 1
 // =========================================================================
 
@@ -373,6 +434,8 @@ self.addEventListener('install', function (event) {
 });
 
 self.addEventListener('activate', function (event) {
+  // Limpieza SÓLO de Cache Storage. IndexedDB (techfix_campo_db) NO se
+  // elimina: conserva outbox_ordenes, bitácora, catálogo y clientes.
   event.waitUntil(
     caches.keys().then(function (names) {
       return Promise.all(names.map(function (name) {
@@ -460,9 +523,13 @@ self.addEventListener('fetch', function (event) {
   event.respondWith(cacheFirst(request, SHELL_CACHE));
 });
 
-// Mensaje opcional para diagnóstico; no toca Background Sync del Integrante 3.
+// Mensajes: diagnóstico (Integrante 1) + configuración del mock / sync manual (Integrante 3).
 self.addEventListener('message', function (event) {
-  if (event.data && event.data.type === 'TECHFIX_GET_CACHE_VERSION') {
+  if (!event.data || !event.data.type) {
+    return;
+  }
+
+  if (event.data.type === 'TECHFIX_GET_CACHE_VERSION') {
     if (event.ports && event.ports[0]) {
       event.ports[0].postMessage({
         type: 'TECHFIX_CACHE_VERSION',
@@ -473,5 +540,27 @@ self.addEventListener('message', function (event) {
         maxHistoryEntries: MAX_HISTORY_ENTRIES
       });
     }
+    return;
+  }
+
+  // La configuración del SW es independiente de la de la página.
+  if (event.data.type === 'TECHFIX_CONFIG_MOCK') {
+    if (self.TechFixMockServidor && event.data.config) {
+      self.TechFixMockServidor.configurar(event.data.config);
+    }
+    return;
+  }
+
+  if (event.data.type === 'TECHFIX_SYNC_NOW') {
+    event.waitUntil(ejecutarSincronizacionDesdeSW().catch(function () {
+      // El error ya se notificó a las pestañas mediante SYNC_ERROR.
+    }));
+  }
+});
+
+// Background Sync nativo (Chrome/Android). Safari/iOS usa el fallback 'online' de app.js.
+self.addEventListener('sync', function (event) {
+  if (event.tag === SYNC_TAG) {
+    event.waitUntil(ejecutarSincronizacionDesdeSW());
   }
 });
