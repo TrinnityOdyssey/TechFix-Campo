@@ -61,3 +61,85 @@ GitHub Pages: `https://<usuario>.github.io/techfix-campo/`
 
 ## 📜 Reglas de Negocio
 RN-01 a RN-07 son responsabilidad del Integrante 4. Integrante 1 no implementa lógica de negocio; Integrante 2 persiste órdenes, sync state, snapshot `recepcionOriginal`, bitácora y `verificarGarantiaPorSerie`, sin modificar el módulo del Integrante 4.
+
+## 🧩 Puntos de integración reservados para Integrante 3
+
+La arquitectura base, persistencia, caché, estilos, App Shell y rutas **no implementan** la función interna del Integrante 3; sólo dejan conectores listos.
+
+### Background Sync / Sync + Fallback `online`
+
+- `sw.js` conserva `importScripts('./js/db-helper.js')`.
+- `app.js` escucha `navigator.serviceWorker.message` y republica eventos `sw-message`.
+- Mensajes reservados en `app.js`: `SYNC_STARTED`, `SYNC_COMPLETED`, `SYNC_ERROR`.
+- `app.js` `triggerManualSync()` llama a `window.DBHelper.syncOutbox()` **sólo si Integrante 3 lo registra**.
+- `window.App.triggerManualSync` queda expuesto.
+- Contrato `window.DBHelper.syncOutbox`: devolver una promesa; consumir con `.then()` / `.catch()`; **sin `async` / `await`**.
+- `online` sólo llama al fallback cuando `!('SyncManager' in window)`.
+- Safari/iOS usa este fallback si no existe `SyncManager`.
+- `window.DBHelper` / `window.TechFixDB`.
+- Persistencia disponible:
+  - `obtenerOrdenesPendientes()`
+  - `obtenerOrdenesPorEstadoSync(estado)`
+  - `obtenerOrdenesPorEstado(estado)`
+  - `actualizarEstadoSync(folioOrden, estado, detalleError)`
+  - `actualizarEstatusOrden(folioOrden, nuevoEstatus, observacion, idTecnico)`
+  - `ESTADOS_SYNC.PENDIENTE`
+  - `ESTADOS_SYNC.SINCRONIZADO`
+  - `ESTADOS_SYNC.RECHAZADO`
+- `sw.js` `fetch`, `activate`, `install`, `message`, `cacheFirst`, `networkFirst`, `safeCachePut`, `trimCacheFIFO` siguen intactos; Integrante 3 puede añadir `sync` sin borrar listeners.
+- `Promise.all()`, `new Promise()`, `.then()`, `.catch()`; no `async` / `await`.
+
+### Cámara
+
+- Módulo `js/camera-helper.js`.
+- API `window.TechFixCamara`:
+  - `iniciar(modo)`
+  - `detener()`
+  - `alternar()`
+  - `capturar(opciones)`
+  - `tienePermiso()`
+  - `actualizarMensajeEstado(mensaje, tipo)`
+- `iniciar('environment')` trasera.
+- `iniciar('user')` frontal.
+- `capturar({ calidad: 0.7, anchoMax: 800 })`.
+- Salida `foto.base64`, `foto.dataUrl`, `foto.ancho`, `foto.alto`.
+- `<video id="visor-camara" autoplay playsinline muted>`.
+- `<canvas id="camera-canvas" hidden>`.
+- `document.getElementById('camera-canvas')`.
+- Pre-permiso:
+  - `#aviso-permiso`
+  - `#aviso-permiso-titulo`
+  - `#aviso-permiso-descripcion`
+  - `#btn-cancelar-permiso`
+  - `#btn-confirmar-permiso`
+- Estado `#camara-estado`.
+- `window.App.showToast`.
+- `track.stop()` disponible vía `window.TechFixCamara.detener()`.
+- No pedir permisos al cargar; invocar sólo tras pre-permiso del usuario.
+
+### GPS
+
+- Módulo `js/geo-helper.js`.
+- API `window.TechFixGeo`.
+- `obtenerUbicacionActual(opciones)`.
+- `consultarEstadoPermisoGeo()`.
+- `traducirErrorGeolocalizacion(error)`.
+- Salida `latitud`, `longitud`, `precisionMetros`, `timestamp`.
+- La función no pide permiso por sí sola; el caller debe mostrar pre-permiso ético.
+- Clientes disponibles en `clientes_frecuentes`; claves de domicilio previstas por el MD: `latitudDomicilio`, `longitudDomicilio`.
+- Integrante 3 puede implementar `accuracy <= 50`, distancia `> 200m`, `ubicacion_discrepante`, nota aclaratoria, `Recepción a Domicilio`, y Plan B manual.
+
+### Service Worker App Shell ya precacheado
+
+- `js/camera-helper.js`
+- `js/geo-helper.js`
+- `js/app.js`
+- `js/db-helper.js`
+- `js/install-helper.js`
+- `manifest.json`
+- `style/main.css`
+- iconos `192x192` y `512x512`
+- `apple-touch-icon.png`
+- `<video autoplay playsinline muted>` shell
+- `<canvas hidden>` shell
+- scope `./`, start `./index.html`.

@@ -2,7 +2,7 @@
 (function() {
   'use strict';
 
-  var currentView = 'recepcion';
+  let currentView = 'recepcion';
 
   // Registro y puente de mensajes del Service Worker (Integrante 1 / 3)
   function setupServiceWorker() {
@@ -20,7 +20,7 @@
       }
     });
 
-    var registerSW = function() {
+    const registerSW = function() {
       navigator.serviceWorker.register('./sw.js')
         .then(function(registration) {
           console.log('[App] SW registrado con scope:', registration.scope);
@@ -49,11 +49,11 @@
 
   // Navegación entre vistas
   function setupNavigation() {
-    var navButtons = document.querySelectorAll('.nav-btn');
+    const navButtons = document.querySelectorAll('.nav-btn');
 
     navButtons.forEach(function(btn) {
       btn.addEventListener('click', function() {
-        var view = this.getAttribute('data-view');
+        const view = this.getAttribute('data-view');
 
         // Actualizar botón activo
         navButtons.forEach(function(b) { b.classList.remove('active'); });
@@ -66,27 +66,38 @@
     });
   }
 
+  // Promisificación explícita de temporizadores; consumo con .then() / .catch().
+  function delay(milliseconds) {
+    return new Promise(function(resolve) {
+      setTimeout(resolve, milliseconds);
+    });
+  }
+
   // Cargar vista según módulo
   function loadView(viewName) {
-    var container = document.getElementById('view-container');
+    const container = document.getElementById('view-container');
 
     // Mostrar loading
     container.innerHTML = '<div class="loading-state"><div class="spinner"></div><p>Cargando...</p></div>';
 
     // Simular carga de vista (aquí cada integrante implementará su módulo)
-    setTimeout(function() {
-      switch(viewName) {
-        case 'recepcion':
-          container.innerHTML = '<h2>📋 Recepción de Equipos</h2><p class="mt-2">Módulo del Integrante 4 (Lógica de Negocio)</p>';
-          break;
-        case 'ordenes':
-          container.innerHTML = '<h2>📦 Órdenes de Servicio</h2><p class="mt-2">Módulo del Integrante 4 (Panel de Taller)</p>';
-          break;
-        case 'taller':
-          container.innerHTML = '<h2>🏭 Panel de Taller</h2><p class="mt-2">Módulo del Integrante 4 (Métricas)</p>';
-          break;
-      }
-    }, 500);
+    return delay(500)
+      .then(function() {
+        switch(viewName) {
+          case 'recepcion':
+            container.innerHTML = '<h2>📋 Recepción de Equipos</h2><p class="mt-2">Módulo del Integrante 4 (Lógica de Negocio)</p>';
+            break;
+          case 'ordenes':
+            container.innerHTML = '<h2>📦 Órdenes de Servicio</h2><p class="mt-2">Módulo del Integrante 4 (Panel de Taller)</p>';
+            break;
+          case 'taller':
+            container.innerHTML = '<h2>🏭 Panel de Taller</h2><p class="mt-2">Módulo del Integrante 4 (Métricas)</p>';
+            break;
+        }
+      })
+      .catch(function(error) {
+        console.error('Error al cargar vista:', error);
+      });
   }
 
   // Detección online/offline
@@ -109,7 +120,7 @@
 
   // Actualizar indicador de estado
   function updateSyncStatus() {
-    var statusBadge = document.getElementById('sync-status');
+    const statusBadge = document.getElementById('sync-status');
 
     if (navigator.onLine) {
       statusBadge.textContent = '● Online';
@@ -123,7 +134,7 @@
   // Escuchar mensajes del Service Worker
   function setupSWMessages() {
     window.addEventListener('sw-message', function(event) {
-      var data = event.detail;
+      const data = event.detail;
 
       switch(data.type) {
         case 'SYNC_STARTED':
@@ -143,9 +154,14 @@
   }
 
   // Trigger manual sync (fallback iOS)
+  // Integrante 3 puede implementar: window.DBHelper.syncOutbox()
+  // Contrato: devuelve una promesa; consume con .then() / .catch(); sólo promesas.
   function triggerManualSync() {
     if (window.DBHelper && typeof window.DBHelper.syncOutbox === 'function') {
-      window.DBHelper.syncOutbox()
+      return Promise.resolve()
+        .then(function() {
+          return window.DBHelper.syncOutbox();
+        })
         .then(function() {
           showToast('Sincronización manual completada', 'success');
         })
@@ -154,33 +170,43 @@
           showToast('Error en sincronización', 'error');
         });
     }
+
+    // Punto de integración todavía no registrado por Integrante 3.
+    return Promise.resolve({ ok: false, skipped: true, reason: 'syncOutbox no registrado' });
   }
 
   // Sistema de notificaciones toast
   function showToast(message, type) {
     type = type || 'info';
-    var container = document.getElementById('toast-container');
+    const container = document.getElementById('toast-container');
 
-    var toast = document.createElement('div');
+    const toast = document.createElement('div');
     toast.className = 'toast ' + type;
     toast.textContent = message;
 
     container.appendChild(toast);
 
     // Remover después de 3 segundos
-    setTimeout(function() {
-      toast.style.animation = 'slideIn 0.3s ease-out reverse';
-      setTimeout(function() {
+    delay(3000)
+      .then(function() {
+        toast.style.animation = 'slideIn 0.3s ease-out reverse';
+        return delay(300);
+      })
+      .then(function() {
         toast.remove();
-      }, 300);
-    }, 3000);
+      })
+      .catch(function(error) {
+        console.error('Error en animación de notificación:', error);
+        toast.remove();
+      });
   }
 
   // Exponer funciones globales
   window.App = {
     showToast: showToast,
     loadView: loadView,
-    updateSyncStatus: updateSyncStatus
+    updateSyncStatus: updateSyncStatus,
+    triggerManualSync: triggerManualSync
   };
 
   // Iniciar cuando el DOM esté listo

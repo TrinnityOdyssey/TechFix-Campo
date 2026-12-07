@@ -36,15 +36,16 @@
  * pantalla completa. iniciarCamara() y detenerCamaraActiva() siguen globales.
  * ---------------------------------------------------------------------
  */
+'use strict';
 
-var streamActual = null;
-var modoCamaraActual = 'environment'; // 'environment' = trasera | 'user' = frontal
+let streamActual = null;
+let modoCamaraActual = 'environment'; // 'environment' = trasera | 'user' = frontal
 
 // Estado del permiso: 'granted' | 'prompt' | 'denied' | 'unknown'.
 // Safari/iOS no expone Permissions API para 'camera', por eso se complementa
 // con un flag local que se activa tras el primer getUserMedia() exitoso.
-var permisoEstado = 'unknown';
-var permisoLocal = false;
+let permisoEstado = 'unknown';
+let permisoLocal = false;
 
 try {
   permisoLocal = sessionStorage.getItem('techfix-camara-permiso') === '1';
@@ -64,7 +65,7 @@ function obtenerVisor() {
 function actualizarMensajeEstado(mensaje, tipo) {
   tipo = tipo || 'info';
 
-  var elemento = document.getElementById('camara-estado');
+  const elemento = document.getElementById('camara-estado');
   if (elemento) {
     elemento.textContent = mensaje;
   }
@@ -78,7 +79,7 @@ function actualizarMensajeEstado(mensaje, tipo) {
 
 /** Registra listeners sólo si el elemento existe (App Shell dinámico). */
 function on(id, evento, handler) {
-  var elemento = document.getElementById(id);
+  const elemento = document.getElementById(id);
   if (elemento) {
     elemento.addEventListener(evento, handler);
   }
@@ -90,7 +91,7 @@ function tienePermiso() {
 
 /** Texto exacto del botón principal según el estado del permiso. */
 function actualizarBotonCamara() {
-  var boton = document.getElementById('btn-preparar-camara');
+  const boton = document.getElementById('btn-preparar-camara');
   if (boton) {
     boton.textContent = tienePermiso() ? 'encender camara' : 'Permitir acceso a camara';
   }
@@ -116,7 +117,7 @@ function consultarPermiso() {
     return Promise.resolve(permisoEstado);
   }
 
-  var consulta;
+  let consulta;
   try {
     // Firefox/Safari pueden lanzar en síncrono si no soportan el nombre.
     consulta = navigator.permissions.query({ name: 'camera' });
@@ -160,12 +161,12 @@ function consultarPermiso() {
  *                                  mostrar el visor aunque esté apagado.
  */
 function actualizarVisor(forzarApertura) {
-  var contenedor = document.getElementById('camara-preview-container');
-  var video = obtenerVisor();
-  var poster = document.getElementById('camara-ultimo-frame');
-  var sinSenal = document.getElementById('camara-sin-senal');
-  var activo = !!streamActual;
-  var hayPoster = !!(poster && poster.src);
+  const contenedor = document.getElementById('camara-preview-container');
+  const video = obtenerVisor();
+  const poster = document.getElementById('camara-ultimo-frame');
+  const sinSenal = document.getElementById('camara-sin-senal');
+  const activo = !!streamActual;
+  const hayPoster = !!(poster && poster.src);
 
   if (video) {
     video.hidden = !activo;
@@ -188,16 +189,16 @@ function actualizarVisor(forzarApertura) {
 
 /** Guarda el último frame como img para poder mostrar la preview anterior. */
 function guardarUltimoFrame() {
-  var video = obtenerVisor();
-  var poster = document.getElementById('camara-ultimo-frame');
+  const video = obtenerVisor();
+  const poster = document.getElementById('camara-ultimo-frame');
 
   if (!video || !poster || !video.videoWidth) {
     return;
   }
 
   try {
-    var canvas = document.createElement('canvas');
-    var escala = Math.min(1, 640 / video.videoWidth);
+    const canvas = document.createElement('canvas');
+    const escala = Math.min(1, 640 / video.videoWidth);
     canvas.width = Math.round(video.videoWidth * escala);
     canvas.height = Math.round(video.videoHeight * escala);
     canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
@@ -206,7 +207,7 @@ function guardarUltimoFrame() {
 }
 
 function mostrarAviso(visible) {
-  var aviso = document.getElementById('aviso-permiso');
+  const aviso = document.getElementById('aviso-permiso');
   if (!aviso) {
     return;
   }
@@ -214,7 +215,7 @@ function mostrarAviso(visible) {
   aviso.hidden = !visible;
 
   if (visible) {
-    var confirmar = document.getElementById('btn-confirmar-permiso');
+    const confirmar = document.getElementById('btn-confirmar-permiso');
     if (confirmar) {
       confirmar.focus(); // un alertdialog debe recibir el foco al abrirse
     }
@@ -250,7 +251,7 @@ function detenerCamaraActiva(opciones) {
     streamActual = null;
   }
 
-  var visor = obtenerVisor();
+  const visor = obtenerVisor();
   if (visor) {
     visor.srcObject = null;
   }
@@ -260,7 +261,7 @@ function detenerCamaraActiva(opciones) {
 }
 
 function hayPosterGuardado() {
-  var poster = document.getElementById('camara-ultimo-frame');
+  const poster = document.getElementById('camara-ultimo-frame');
   return !!(poster && poster.src);
 }
 
@@ -276,14 +277,14 @@ function iniciarCamara(modo) {
   modoCamaraActual = modo;
 
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    var sinSoporte = new Error('La cámara requiere HTTPS o localhost (navigator.mediaDevices no disponible).');
+    const sinSoporte = new Error('La cámara requiere HTTPS o localhost (navigator.mediaDevices no disponible).');
     actualizarMensajeEstado(sinSoporte.message, 'error');
     return Promise.reject(sinSoporte);
   }
 
   // 'ideal' en vez de 'exact': si el equipo no tiene esa dirección, el
   // navegador usa la disponible en lugar de lanzar OverconstrainedError.
-  var restricciones = {
+  const restricciones = {
     video: { facingMode: { ideal: modo } },
     audio: false
   };
@@ -293,7 +294,7 @@ function iniciarCamara(modo) {
       streamActual = stream;
       marcarPermisoConcedido(); // el botón pasa a decir "encender camara"
 
-      var visorVideo = obtenerVisor();
+      const visorVideo = obtenerVisor();
       if (!visorVideo) {
         throw new Error('No se encontró <video id="visor-camara"> en el App Shell.');
       }
@@ -304,7 +305,7 @@ function iniciarCamara(modo) {
 
       // autoplay + muted + playsinline suele bastar, pero play() explícito
       // garantiza el preview tras el gesto del usuario en iOS.
-      var reproduccion = visorVideo.play();
+      const reproduccion = visorVideo.play();
       if (reproduccion && typeof reproduccion.catch === 'function') {
         reproduccion.catch(function () { /* autoplay bloqueado: ya hay frame */ });
       }
@@ -316,7 +317,7 @@ function iniciarCamara(modo) {
       return true;
     })
     .catch(function (error) {
-      var mensaje;
+      let mensaje;
 
       if (error.name === 'NotAllowedError' || error.name === 'PermissionDeniedError') {
         mensaje = 'Permiso denegado. Pulsa «Permitir acceso a camara» y habilítalo en el navegador.';
@@ -347,26 +348,26 @@ function alternarCamara() {
  */
 function capturar(opciones) {
   opciones = opciones || {};
-  var calidad = typeof opciones.calidad === 'number' ? opciones.calidad : 0.7;
-  var anchoMax = opciones.anchoMax || 1280;
+  const calidad = typeof opciones.calidad === 'number' ? opciones.calidad : 0.7;
+  const anchoMax = opciones.anchoMax || 1280;
 
-  var video = obtenerVisor();
-  var canvas = document.getElementById('camera-canvas');
+  const video = obtenerVisor();
+  const canvas = document.getElementById('camera-canvas');
 
   if (!video || !video.videoWidth || !canvas) {
     return Promise.reject(new Error('No hay un frame de cámara listo para capturar.'));
   }
 
-  var escala = Math.min(1, anchoMax / video.videoWidth);
-  var ancho = Math.round(video.videoWidth * escala);
-  var alto = Math.round(video.videoHeight * escala);
+  const escala = Math.min(1, anchoMax / video.videoWidth);
+  const ancho = Math.round(video.videoWidth * escala);
+  const alto = Math.round(video.videoHeight * escala);
 
   canvas.width = ancho;
   canvas.height = alto;
   canvas.getContext('2d').drawImage(video, 0, 0, ancho, alto);
 
-  var dataUrl = canvas.toDataURL('image/jpeg', calidad);
-  var base64 = dataUrl.split(',')[1] || '';
+  const dataUrl = canvas.toDataURL('image/jpeg', calidad);
+  const base64 = dataUrl.split(',')[1] || '';
 
   actualizarMensajeEstado('Foto capturada (' + ancho + 'x' + alto + ')', 'success');
   return Promise.resolve({ base64: base64, dataUrl: dataUrl, ancho: ancho, alto: alto });

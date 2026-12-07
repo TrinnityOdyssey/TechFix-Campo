@@ -1,4 +1,5 @@
 // geo-helper.js - Módulo reutilizable de geolocalización en Vanilla JS
+'use strict';
 
 function traducirErrorGeolocalizacion(error) {
   switch (error.code) {
@@ -23,14 +24,14 @@ function obtenerUbicacionActual(opcionesPersonalizadas) {
     opcionesPersonalizadas
   );
 
-  return new Promise((resolve, reject) => {
+  return new Promise(function(resolve, reject) {
     if (!('geolocation' in navigator)) {
       reject(new Error('Este navegador no soporta la API de Geolocalización.'));
       return;
     }
 
     navigator.geolocation.getCurrentPosition(
-      (posicion) => {
+      function(posicion) {
         resolve({
           latitud: posicion.coords.latitude,
           longitud: posicion.coords.longitude,
@@ -38,7 +39,7 @@ function obtenerUbicacionActual(opcionesPersonalizadas) {
           timestamp: posicion.timestamp
         });
       },
-      (error) => {
+      function(error) {
         reject(new Error(traducirErrorGeolocalizacion(error)));
       },
       opciones
@@ -47,11 +48,23 @@ function obtenerUbicacionActual(opcionesPersonalizadas) {
 }
 
 function consultarEstadoPermisoGeo() {
-  if (!('permissions' in navigator)) {
+  if (!navigator.permissions || !navigator.permissions.query) {
     return Promise.resolve('prompt');
   }
 
-  return navigator.permissions.query({ name: 'geolocation' })
-    .then((resultado) => resultado.state) // 'granted', 'denied' o 'prompt'
-    .catch(() => 'prompt');
+  try {
+    return navigator.permissions.query({ name: 'geolocation' })
+      .then(function(resultado) { return resultado.state; }) // 'granted', 'denied' o 'prompt'
+      .catch(function() { return 'prompt'; });
+  } catch (ignore) {
+    return Promise.resolve('prompt');
+  }
 }
+
+// Punto de integración reutilizable para Integrante 3.
+// No pide permisos por sí solo; el caller debe mostrar pre-permiso ético.
+window.TechFixGeo = {
+  obtenerUbicacionActual: obtenerUbicacionActual,
+  consultarEstadoPermisoGeo: consultarEstadoPermisoGeo,
+  traducirErrorGeolocalizacion: traducirErrorGeolocalizacion
+};
