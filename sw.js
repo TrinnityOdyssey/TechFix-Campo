@@ -56,6 +56,7 @@ const APP_SHELL = Object.freeze([
   './js/visita-helper.js',
   './js/install-helper.js',
   './js/business-logic.js',
+  './js/recepcion-helper.js',
   './assets/icons/icon-192.png',
   './assets/icons/icon-512.png',
   './assets/icons/apple-touch-icon.png'

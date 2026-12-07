@@ -98,9 +98,16 @@
       .then(function() {
         switch(viewName) {
           case 'recepcion':
+            // Flujo fusionado Recepción + Cotización (Módulo 4).
+            if (window.TechFixRecepcion && typeof window.TechFixRecepcion.montar === 'function') {
+              window.TechFixRecepcion.montar(container);
+              break;
+            }
+
+            // Respaldo: validación de visita del Integrante 3.
             container.innerHTML =
               '<h2>📋 Recepción de Equipos</h2>' +
-              '<p class="mt-2">Validación de visita (Integrante 3). La lógica de negocio del Integrante 4 se conectará aquí.</p>' +
+              '<p class="mt-2">Validación de visita (Integrante 3).</p>' +
               '<div id="visita-container"></div>';
             if (window.TechFixVisita && typeof window.TechFixVisita.montar === 'function') {
               window.TechFixVisita.montar(document.getElementById('visita-container'));
@@ -1560,7 +1567,8 @@
     triggerManualSync: triggerManualSync,
     registrarSincronizacionBackground: registrarSincronizacionBackground,
     dispararSyncDesdeSW: dispararSyncDesdeSW,
-    configurarMockServidor: configurarMockServidor
+    configurarMockServidor: configurarMockServidor,
+    sincronizarTrasGuardar: solicitarSincronizacionTrasGuardar
   };
 
   // Módulo 4: puntos de entrada de UI reutilizables por otros módulos.
