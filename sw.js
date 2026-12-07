@@ -28,8 +28,10 @@
 importScripts('./js/mock-server.js');
 importScripts('./js/db-helper.js');
 
-const CACHE_VERSION = 'v1';
-const SHELL_CACHE = 'techfix-campo-shell-v2';
+// Versión de publicación: subir ambas constantes fuerza una nueva instalación
+// del SW en dispositivos que ya tenían la versión anterior.
+const CACHE_VERSION = 'v2';
+const SHELL_CACHE = 'techfix-campo-shell-v3';
 const DATA_CACHE = 'techfix-campo-data-' + CACHE_VERSION;
 const HISTORY_CACHE = 'techfix-campo-history-' + CACHE_VERSION;
 const CACHE_PREFIX = 'techfix-campo-';
@@ -432,6 +434,8 @@ self.addEventListener('install', function (event) {
 });
 
 self.addEventListener('activate', function (event) {
+  // Limpieza SÓLO de Cache Storage. IndexedDB (techfix_campo_db) NO se
+  // elimina: conserva outbox_ordenes, bitácora, catálogo y clientes.
   event.waitUntil(
     caches.keys().then(function (names) {
       return Promise.all(names.map(function (name) {
