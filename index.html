@@ -29,8 +29,7 @@
     </div>
   </header>
 
-  <!-- CÓDIGO DE EJEMPLO — AVISO DE CÁMARA EN LA PARTE SUPERIOR.
-       Se muestra aquí, arriba de la navegación, ANTES de pedir permiso. -->
+  <!-- Aviso ético de cámara: se muestra antes de solicitar el permiso. -->
   <div id="aviso-permiso"
        class="aviso-etico-card aviso-camara-superior"
        role="alertdialog"
@@ -64,14 +63,8 @@
     </section>
   </main>
 
-  <!-- =====================================================================
-       CÓDIGO DE EJEMPLO — MÓDULO DE CÁMARA (Integrante 3)
-       Implementación de referencia; puede ajustarse al módulo final.
-       Flujo: aviso superior -> permiso -> preview local (sólo al pulsar
-       "encender camara") -> captura.
-       Se deja fuera de #view-container porque app.js sólo reemplaza el
-       contenido del <main>; así el módulo sobrevive al cambio de vista.
-       ===================================================================== -->
+  <!-- Módulo de cámara: fuera de #view-container para sobrevivir al cambio de vista.
+       Flujo: aviso superior -> permiso -> vista previa local -> captura. -->
   <section id="camara-section" class="camara-section" aria-labelledby="camara-titulo">
     <h2 id="camara-titulo" class="camara-titulo">📷 Evidencia fotográfica</h2>
 
@@ -98,13 +91,6 @@
       </div>
     </div>
 
-    <!-- BOTÓN DE PRUEBA: atajo de desarrollo. Enciende la cámara sin pasar
-         por el aviso; en producción debe usarse sólo btn-preparar-camara. -->
-    <button type="button" id="btn-prueba-camara" class="btn btn-secondary btn-prueba-camara"
-            title="Atajo de prueba para desarrolladores">
-      🧪 Prueba: encender cámara
-    </button>
-
     <!-- Estado accesible: información de permiso y errores para el usuario. -->
     <p id="camara-estado" class="camara-estado" role="status" aria-live="polite"></p>
 
@@ -116,9 +102,11 @@
   <div id="toast-container" aria-live="polite"></div>
 
   <!-- Módulos JS (orden importa) -->
+  <script src="./js/mock-server.js" defer></script>
   <script src="./js/db-helper.js" defer></script>
   <script src="./js/camera-helper.js" defer></script>
   <script src="./js/geo-helper.js" defer></script>
+  <script src="./js/visita-helper.js" defer></script>
   <script src="./js/install-helper.js" defer></script>
   <script src="./js/app.js" defer></script>
 

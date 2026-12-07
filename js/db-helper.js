@@ -848,6 +848,243 @@
   }
 
   // =========================================================================
+  // SINCRONIZACIÓN DEL OUTBOX (Integrante 3)
+  // Todas las peticiones se resuelven con TechFixMockServidor: no hay backend.
+  // =========================================================================
+
+  // Evita dos sincronizaciones simultáneas (manual + Background Sync).
+  let syncEnCurso = null;
+
+  function obtenerServidorSimulado() {
+    const servidor = global.TechFixMockServidor;
+
+    if (!servidor || typeof servidor.enviarOperacion !== 'function') {
+      return Promise.reject(new Error(
+        'TechFixMockServidor no disponible: la sincronización requiere el servidor simulado.'
+      ));
+    }
+
+    return Promise.resolve(servidor);
+  }
+
+  function construirOperacionRemota(orden) {
+    const tipoOperacion = orden.tipoOperacion === TIPOS_OPERACION.ACTUALIZAR_ESTATUS
+      ? TIPOS_OPERACION.ACTUALIZAR_ESTATUS
+      : TIPOS_OPERACION.CREAR_ORDEN;
+
+    return {
+      folioOrden: orden.folioOrden,
+      tipoOperacion: tipoOperacion,
+      numeroSerie: (orden.equipo && orden.equipo.numeroSerie) || orden.numeroSerie || '',
+      estatusReparacion: orden.estatusReparacion || null,
+      orden: Object.assign({}, orden)
+    };
+  }
+
+  /**
+   * FALLO_RED / errores desconocidos => el folio sigue 'pendiente' (reintento).
+   * RECHAZADO_SERVIDOR (4xx simulado) => el folio pasa a 'rechazado'.
+   */
+  function clasificarErrorSync(error) {
+    const codigo = error && error.codigo ? String(error.codigo) : '';
+    const mensaje = error && error.message ? error.message : 'Error desconocido de sincronización.';
+
+    if (codigo === 'RECHAZADO_SERVIDOR') {
+      return { estado: ESTADOS_SYNC.RECHAZADO, detalle: 'RECHAZADO_SERVIDOR: ' + mensaje };
+    }
+
+    return {
+      estado: ESTADOS_SYNC.PENDIENTE,
+      detalle: (codigo || 'FALLO_RED') + ': ' + mensaje
+    };
+  }
+
+  /** Envía una operación al servidor simulado; NUNCA rechaza: devuelve un resultado. */
+  function enviarUnaOperacion(orden) {
+    const tipoOperacion = orden.tipoOperacion || TIPOS_OPERACION.CREAR_ORDEN;
+
+    return obtenerServidorSimulado()
+      .then(function (servidor) {
+        return servidor.enviarOperacion(construirOperacionRemota(orden));
+      })
+      .then(function (respuesta) {
+        return {
+          folioOrden: orden.folioOrden,
+          tipoOperacion: tipoOperacion,
+          estado: ESTADOS_SYNC.SINCRONIZADO,
+          detalle: null,
+          respuesta: respuesta || null
+        };
+      })
+      .catch(function (error) {
+        const clasificacion = clasificarErrorSync(error);
+
+        return {
+          folioOrden: orden.folioOrden,
+          tipoOperacion: tipoOperacion,
+          estado: clasificacion.estado,
+          detalle: clasificacion.detalle,
+          respuesta: null
+        };
+      });
+  }
+
+  /**
+   * Aplica todos los resultados en UNA transacción readwrite.
+   * Resuelve en tx.oncomplete; rechaza en tx.onerror / tx.onabort.
+   * No altera recepcionOriginal; sólo marca originalReceptionLocked en éxito (RN-07).
+   */
+  function aplicarResultadosSync(resultados) {
+    if (!resultados.length) {
+      return Promise.resolve([]);
+    }
+
+    return abrirDB().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        let tx;
+        let settled = false;
+        const actualizados = [];
+
+        try {
+          tx = db.transaction([STORES.OUTBOX], 'readwrite');
+        } catch (error) {
+          reject(error);
+          return;
+        }
+
+        const store = tx.objectStore(STORES.OUTBOX);
+
+        function rejectOnce(error) {
+          if (settled) {
+            return;
+          }
+
+          settled = true;
+          reject(error);
+        }
+
+        function abortWith(error) {
+          try {
+            tx.abort();
+          } catch (ignore) { /* noop */ }
+
+          rejectOnce(error);
+        }
+
+        resultados.forEach(function (resultado) {
+          const req = store.get(resultado.folioOrden);
+
+          req.onsuccess = function () {
+            const orden = req.result;
+
+            if (!orden) {
+              actualizados.push({ folioOrden: resultado.folioOrden, estado: 'no_encontrado' });
+              return;
+            }
+
+            orden.estado = resultado.estado;
+            orden.estadoSincronizacion = resultado.estado;
+            orden.fechaUltimaSync = new Date().toISOString();
+
+            if (resultado.estado === ESTADOS_SYNC.SINCRONIZADO) {
+              orden.originalReceptionLocked = true;
+              delete orden.ultimoErrorSync;
+
+              if (resultado.respuesta && resultado.respuesta.idServidor) {
+                orden.idServidor = resultado.respuesta.idServidor;
+              }
+            } else {
+              orden.ultimoErrorSync = resultado.detalle || 'Error de sincronización sin detalle.';
+            }
+
+            try {
+              store.put(orden);
+              actualizados.push({ folioOrden: resultado.folioOrden, estado: resultado.estado });
+            } catch (error) {
+              abortWith(error);
+            }
+          };
+
+          req.onerror = function () {
+            abortWith(req.error || new Error('Error leyendo orden para aplicar resultado de sync.'));
+          };
+        });
+
+        tx.oncomplete = function () {
+          if (settled) {
+            return;
+          }
+
+          settled = true;
+          resolve(actualizados);
+        };
+
+        tx.onerror = function (event) {
+          rejectOnce(tx.error || (event.target && event.target.error) ||
+            new Error('Error al persistir los resultados de sincronización.'));
+        };
+
+        tx.onabort = function () {
+          rejectOnce(tx.error || new Error('Transacción de sincronización abortada.'));
+        };
+      });
+    });
+  }
+
+  /**
+   * Sincroniza TODAS las órdenes 'pendiente' del outbox contra el servidor simulado.
+   *
+   * @returns {Promise<{ok:boolean,total:number,sincronizados:number,rechazados:number,
+   *                    pendientes:number,duracionMs:number,folios:object,actualizados:array}>}
+   */
+  function syncOutbox() {
+    if (syncEnCurso) {
+      return syncEnCurso;
+    }
+
+    const inicio = Date.now();
+
+    syncEnCurso = obtenerOrdenesPendientes()
+      .then(function (ordenes) {
+        return Promise.all(ordenes.map(enviarUnaOperacion));
+      })
+      .then(function (resultados) {
+        return aplicarResultadosSync(resultados).then(function (actualizados) {
+          const sincronizados = resultados.filter(function (r) { return r.estado === ESTADOS_SYNC.SINCRONIZADO; });
+          const rechazados = resultados.filter(function (r) { return r.estado === ESTADOS_SYNC.RECHAZADO; });
+          const pendientes = resultados.filter(function (r) { return r.estado === ESTADOS_SYNC.PENDIENTE; });
+
+          return {
+            ok: rechazados.length === 0 && pendientes.length === 0,
+            total: resultados.length,
+            sincronizados: sincronizados.length,
+            rechazados: rechazados.length,
+            pendientes: pendientes.length,
+            duracionMs: Date.now() - inicio,
+            folios: {
+              sincronizados: sincronizados.map(function (r) { return r.folioOrden; }),
+              rechazados: rechazados.map(function (r) { return r.folioOrden; }),
+              pendientes: pendientes.map(function (r) { return r.folioOrden; })
+            },
+            actualizados: actualizados
+          };
+        });
+      })
+      .then(
+        function (resumen) {
+          syncEnCurso = null;
+          return resumen;
+        },
+        function (error) {
+          syncEnCurso = null;
+          throw error;
+        }
+      );
+
+    return syncEnCurso;
+  }
+
+  // =========================================================================
   // EXPOSICIÓN GLOBAL SEGURA (window + Service Worker)
   // =========================================================================
 
@@ -883,6 +1120,7 @@
     obtenerOrdenPorFolio: obtenerOrdenPorFolio,
     actualizarEstadoSync: actualizarEstadoSync,
     actualizarEstatusOrden: actualizarEstatusOrden,
+    syncOutbox: syncOutbox,
 
     obtenerBitacoraPorFolio: obtenerBitacoraPorFolio,
     obtenerBitacoraPorSerie: obtenerBitacoraPorSerie,

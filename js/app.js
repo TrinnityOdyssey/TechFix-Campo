@@ -3,6 +3,7 @@
   'use strict';
 
   let currentView = 'recepcion';
+  const SYNC_TAG = 'techfix-sync-outbox';
 
   // Registro y puente de mensajes del Service Worker (Integrante 1 / 3)
   function setupServiceWorker() {
@@ -85,7 +86,13 @@
       .then(function() {
         switch(viewName) {
           case 'recepcion':
-            container.innerHTML = '<h2>📋 Recepción de Equipos</h2><p class="mt-2">Módulo del Integrante 4 (Lógica de Negocio)</p>';
+            container.innerHTML =
+              '<h2>📋 Recepción de Equipos</h2>' +
+              '<p class="mt-2">Validación de visita (Integrante 3). La lógica de negocio del Integrante 4 se conectará aquí.</p>' +
+              '<div id="visita-container"></div>';
+            if (window.TechFixVisita && typeof window.TechFixVisita.montar === 'function') {
+              window.TechFixVisita.montar(document.getElementById('visita-container'));
+            }
             break;
           case 'ordenes':
             container.innerHTML = '<h2>📦 Órdenes de Servicio</h2><p class="mt-2">Módulo del Integrante 4 (Panel de Taller)</p>';
@@ -106,10 +113,16 @@
       updateSyncStatus();
       showToast('Conexión restaurada', 'success');
 
-      // Fallback para iOS (sin Background Sync)
-      if (!('SyncManager' in window)) {
-        triggerManualSync();
+      // Native: el SW ejecuta el outbox y notifica SYNC_STARTED/COMPLETED/ERROR.
+      if ('SyncManager' in window) {
+        registrarSincronizacionBackground().catch(function(error) {
+          console.error('[App] No se pudo registrar Background Sync:', error);
+        });
+        return;
       }
+
+      // Fallback EXCLUSIVO para Safari/iOS (sin SyncManager).
+      triggerManualSync();
     });
 
     window.addEventListener('offline', function() {
@@ -141,38 +154,119 @@
           showToast('Sincronizando órdenes...', 'info');
           break;
         case 'SYNC_COMPLETED':
-          showToast('Sincronización completada', 'success');
+          showToast(
+            'Sincronización completada (' + (data.summary ? data.summary.sincronizados : 0) + ')',
+            'success'
+          );
           updateSyncStatus();
           // Recargar vista actual para mostrar datos actualizados
           loadView(currentView);
           break;
         case 'SYNC_ERROR':
-          showToast('Error en sincronización', 'error');
+          showToast('Error en sincronización: ' + (data.error || 'desconocido'), 'error');
           break;
       }
     });
   }
 
-  // Trigger manual sync (fallback iOS)
-  // Integrante 3 puede implementar: window.DBHelper.syncOutbox()
-  // Contrato: devuelve una promesa; consume con .then() / .catch(); sólo promesas.
-  function triggerManualSync() {
-    if (window.DBHelper && typeof window.DBHelper.syncOutbox === 'function') {
-      return Promise.resolve()
-        .then(function() {
-          return window.DBHelper.syncOutbox();
-        })
-        .then(function() {
-          showToast('Sincronización manual completada', 'success');
-        })
-        .catch(function(error) {
-          console.error('Error en sync manual:', error);
-          showToast('Error en sincronización', 'error');
-        });
+  // Registra Background Sync nativo. Integrante 4 debe llamarlo después de
+  // guardar una orden/offline. El SW hará el envío real del outbox.
+  function registrarSincronizacionBackground() {
+    if (!('serviceWorker' in navigator) || !('SyncManager' in window)) {
+      return Promise.resolve({ ok: false, reason: 'Background Sync no soportado' });
     }
 
-    // Punto de integración todavía no registrado por Integrante 3.
-    return Promise.resolve({ ok: false, skipped: true, reason: 'syncOutbox no registrado' });
+    return navigator.serviceWorker.ready
+      .then(function(registration) {
+        if (!registration.sync || typeof registration.sync.register !== 'function') {
+          return { ok: false, reason: 'SyncManager sin register' };
+        }
+
+        return registration.sync.register(SYNC_TAG).then(function() {
+          return { ok: true, tag: SYNC_TAG };
+        });
+      })
+      .catch(function(error) {
+        return { ok: false, error: error && error.message ? error.message : String(error) };
+      });
+  }
+
+  // Fuerza el flujo del SW (útil para pruebas con Chrome DevTools).
+  function dispararSyncDesdeSW() {
+    if (!('serviceWorker' in navigator)) {
+      return Promise.resolve({ ok: false, reason: 'Service Worker no soportado' });
+    }
+
+    return navigator.serviceWorker.ready
+      .then(function(registration) {
+        if (!registration.active) {
+          return { ok: false, reason: 'SW activo no disponible' };
+        }
+
+        registration.active.postMessage({ type: 'TECHFIX_SYNC_NOW' });
+        return { ok: true, tag: SYNC_TAG };
+      })
+      .catch(function(error) {
+        console.error('[App] Error al disparar sync del SW:', error);
+        return { ok: false, error: error && error.message ? error.message : String(error) };
+      });
+  }
+
+  // Configura el servidor simulado en la página y en el Service Worker.
+  // Ej.: App.configurarMockServidor({ latenciaMs: 400, rechazarFolios: ['TF-002'] })
+  function configurarMockServidor(config) {
+    if (window.TechFixMockServidor && typeof window.TechFixMockServidor.configurar === 'function') {
+      window.TechFixMockServidor.configurar(config);
+    }
+
+    if (!('serviceWorker' in navigator)) {
+      return Promise.resolve({ pagina: true, serviceWorker: false });
+    }
+
+    return navigator.serviceWorker.ready
+      .then(function(registration) {
+        if (registration.active) {
+          registration.active.postMessage({ type: 'TECHFIX_CONFIG_MOCK', config: config });
+        }
+
+        return { pagina: true, serviceWorker: !!registration.active };
+      })
+      .catch(function(error) {
+        console.error('[App] No se pudo configurar el mock del SW:', error);
+        return { pagina: true, serviceWorker: false };
+      });
+  }
+
+  // Trigger manual sync (fallback iOS). Contrato: promesas, sin async/await.
+  function triggerManualSync() {
+    if (!window.DBHelper || typeof window.DBHelper.syncOutbox !== 'function') {
+      return Promise.resolve({ ok: false, skipped: true, reason: 'syncOutbox no registrado' });
+    }
+
+    return Promise.resolve()
+      .then(function() {
+        return window.DBHelper.syncOutbox();
+      })
+      .then(function(resumen) {
+        if (!resumen || resumen.total === 0) {
+          showToast('Sin órdenes pendientes de sincronizar', 'info');
+        } else if (resumen.ok) {
+          showToast('Sincronización completada (' + resumen.sincronizados + ')', 'success');
+        } else {
+          showToast(
+            'Sincronización parcial: ' + resumen.rechazados + ' rechazadas, ' +
+            resumen.pendientes + ' pendientes',
+            'warning'
+          );
+        }
+
+        return resumen;
+      })
+      .catch(function(error) {
+        console.error('Error en sync manual:', error);
+        showToast('Error en sincronización', 'error');
+        return { ok: false, error: error && error.message ? error.message : String(error) };
+      });
   }
 
   // Sistema de notificaciones toast
@@ -206,7 +300,10 @@
     showToast: showToast,
     loadView: loadView,
     updateSyncStatus: updateSyncStatus,
-    triggerManualSync: triggerManualSync
+    triggerManualSync: triggerManualSync,
+    registrarSincronizacionBackground: registrarSincronizacionBackground,
+    dispararSyncDesdeSW: dispararSyncDesdeSW,
+    configurarMockServidor: configurarMockServidor
   };
 
   // Iniciar cuando el DOM esté listo
