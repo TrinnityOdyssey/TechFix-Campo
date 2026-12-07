@@ -42,7 +42,7 @@ const TECNICOS_CLIENTES_TTL_MS = 24 * 60 * 60 * 1000; // Técnicos/Clientes: TTL
 
 const X_SW_TIMESTAMP = 'x-sw-timestamp';
 
-// Precache App Shell. No incluye módulos de Integrante 4; no se tocan.
+// Precache App Shell. Incluye todos los módulos cargados por index.html.
 const APP_SHELL = Object.freeze([
   './',
   './index.html',
@@ -55,6 +55,7 @@ const APP_SHELL = Object.freeze([
   './js/geo-helper.js',
   './js/visita-helper.js',
   './js/install-helper.js',
+  './js/business-logic.js',
   './assets/icons/icon-192.png',
   './assets/icons/icon-512.png',
   './assets/icons/apple-touch-icon.png'

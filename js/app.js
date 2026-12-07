@@ -833,6 +833,7 @@
       }
 
       recalcularCotizacion(container);
+      solicitarSincronizacionTrasGuardar();
     }, function (error) {
       var detalle = error && error.detalle && error.detalle.errores
         ? error.detalle.errores
@@ -1157,6 +1158,7 @@
         'success'
       );
       cargarPanelTaller(container);
+      solicitarSincronizacionTrasGuardar();
     }, function (error) {
       var mensaje = error && error.message ? error.message : String(error);
       showToast('No se pudo actualizar: ' + mensaje, 'error');
@@ -1427,6 +1429,23 @@
       .catch(function(error) {
         return { ok: false, error: error && error.message ? error.message : String(error) };
       });
+  }
+
+  // Tras guardar una orden o cambiar un estatus: si hay conexión sincroniza de
+  // inmediato (el evento 'sync' del navegador puede diferirse); si no, encola
+  // Background Sync para cuando vuelva la red.
+  function solicitarSincronizacionTrasGuardar() {
+    if (navigator.onLine) {
+      return triggerManualSync();
+    }
+
+    if ('SyncManager' in window) {
+      return registrarSincronizacionBackground().catch(function(error) {
+        console.error('[App] No se pudo registrar Background Sync tras guardar:', error);
+      });
+    }
+
+    return Promise.resolve({ ok: false, skipped: true, reason: 'Sin conexión y sin Background Sync' });
   }
 
   // Fuerza el flujo del SW (útil para pruebas con Chrome DevTools).
