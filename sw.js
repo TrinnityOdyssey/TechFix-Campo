@@ -1,4 +1,3 @@
-/* eslint-disable */
 'use strict';
 
 /**
@@ -7,8 +6,7 @@
  *
  * Restricciones:
  * - 100% Vanilla JS, sin Workbox ni librerías externas.
- * - Cero async / await.
- * - new Promise(), .then(), .catch(), Promise.all().
+ * - Asincronía con new Promise(), .then(), .catch(), Promise.all(); sin bloqueo sincrónico.
  * - Rutas relativas "./" para GitHub Pages en subruta.
  *Etiqueta <video>
  compatible con móviles: Inserta <video id="visor-camara" autoplay playsinline muted></video>
@@ -29,21 +27,21 @@
 // Integrante 2 / member 3 helper. No se modifica el archivo del Integrante 3.
 importScripts('./js/db-helper.js');
 
-var CACHE_VERSION = 'v1';
-var SHELL_CACHE = 'techfix-campo-shell-v2';
-var DATA_CACHE = 'techfix-campo-data-' + CACHE_VERSION;
-var HISTORY_CACHE = 'techfix-campo-history-' + CACHE_VERSION;
-var CACHE_PREFIX = 'techfix-campo-';
+const CACHE_VERSION = 'v1';
+const SHELL_CACHE = 'techfix-campo-shell-v2';
+const DATA_CACHE = 'techfix-campo-data-' + CACHE_VERSION;
+const HISTORY_CACHE = 'techfix-campo-history-' + CACHE_VERSION;
+const CACHE_PREFIX = 'techfix-campo-';
 
-var MAX_HISTORY_ENTRIES = 25;
+const MAX_HISTORY_ENTRIES = 25;
 
-var CATALOGO_TTL_MS = 12 * 60 * 60 * 1000; // CatalogoServicios: TTL 12h.
-var TECNICOS_CLIENTES_TTL_MS = 24 * 60 * 60 * 1000; // Técnicos/Clientes: TTL 24h.
+const CATALOGO_TTL_MS = 12 * 60 * 60 * 1000; // CatalogoServicios: TTL 12h.
+const TECNICOS_CLIENTES_TTL_MS = 24 * 60 * 60 * 1000; // Técnicos/Clientes: TTL 24h.
 
-var X_SW_TIMESTAMP = 'x-sw-timestamp';
+const X_SW_TIMESTAMP = 'x-sw-timestamp';
 
 // Precache App Shell. No incluye módulos de Integrante 4; no se tocan.
-var APP_SHELL = [
+const APP_SHELL = Object.freeze([
   './',
   './index.html',
   './manifest.json',
@@ -56,7 +54,9 @@ var APP_SHELL = [
   './assets/icons/icon-192.png',
   './assets/icons/icon-512.png',
   './assets/icons/apple-touch-icon.png'
-];
+]);
+
+// Object.freeze protege contra mutaciones accidentales; const protege contra reasignación.
 
 // =========================================================================
 // UTILIDADES DE PROMESAS / CACHE API
@@ -67,7 +67,7 @@ function isCacheableResponse(response) {
 }
 
 function responseWithTimestamp(response) {
-  var headers = new Headers(response.headers);
+  const headers = new Headers(response.headers);
   headers.set(X_SW_TIMESTAMP, String(Date.now()));
 
   return new Response(response.body, {
@@ -78,9 +78,9 @@ function responseWithTimestamp(response) {
 }
 
 function getTimestamp(response) {
-  var value = response.headers.get(X_SW_TIMESTAMP);
-  var timestamp = value ? Number(value) : NaN;
-  return isFinite(timestamp) ? timestamp : NaN;
+  const value = response.headers.get(X_SW_TIMESTAMP);
+  const timestamp = value ? Number(value) : NaN;
+  return Number.isFinite(timestamp) ? timestamp : NaN;
 }
 
 function isQuotaError(error) {
@@ -88,8 +88,8 @@ function isQuotaError(error) {
     return false;
   }
 
-  var name = error.name || '';
-  var message = String(error.message || '').toLowerCase();
+  const name = error.name || '';
+  const message = String(error.message || '').toLowerCase();
 
   return name === 'QuotaExceededError' ||
     name === 'QUOTA_EXCEEDED_ERR' ||
@@ -103,7 +103,7 @@ function isQuotaError(error) {
  */
 function trimCacheFIFO(cache, maxEntries) {
   return cache.keys().then(function (keys) {
-    var excess = keys.length - maxEntries;
+    const excess = keys.length - maxEntries;
 
     if (excess <= 0) {
       return Promise.resolve([]);
@@ -208,7 +208,7 @@ function cacheFirst(request, cacheName) {
 }
 
 function networkFirst(request, cacheName, maxEntries) {
-  var entries = typeof maxEntries === 'number' ? maxEntries : 1000000;
+  const entries = typeof maxEntries === 'number' ? maxEntries : 1000000;
 
   return caches.open(cacheName).then(function (cache) {
     return fetch(request).then(function (response) {
@@ -238,8 +238,8 @@ function networkFirst(request, cacheName, maxEntries) {
 function cacheFirstWithTTL(request, cacheName, ttlMs) {
   return caches.open(cacheName).then(function (cache) {
     return cache.match(request).then(function (cached) {
-      var timestamp = cached ? getTimestamp(cached) : NaN;
-      var fresh = cached && isFinite(timestamp) && (Date.now() - timestamp) < ttlMs;
+      const timestamp = cached ? getTimestamp(cached) : NaN;
+      const fresh = cached && Number.isFinite(timestamp) && (Date.now() - timestamp) < ttlMs;
 
       if (cached && fresh) {
         return cached;
@@ -247,7 +247,7 @@ function cacheFirstWithTTL(request, cacheName, ttlMs) {
 
       return fetch(request).then(function (response) {
         if (isCacheableResponse(response)) {
-          var responseToCache = responseWithTimestamp(response.clone());
+          const responseToCache = responseWithTimestamp(response.clone());
 
           return safeCachePut(cacheName, request, responseToCache, 1000000).then(function () {
             return responseToCache;
@@ -303,7 +303,7 @@ function pathOf(url) {
 }
 
 function isCatalogoRequest(url) {
-  var p = pathOf(url);
+  const p = pathOf(url);
 
   return p.indexOf('catalogo_servicios') !== -1 ||
     p.indexOf('catalogo') !== -1 ||
@@ -321,7 +321,7 @@ function isClientesRequest(url) {
 }
 
 function isOrderStatusRequest(url) {
-  var p = pathOf(url);
+  const p = pathOf(url);
 
   return p.indexOf('estatus') !== -1 ||
     p.indexOf('estado') !== -1 ||
@@ -331,7 +331,7 @@ function isOrderStatusRequest(url) {
 }
 
 function isHistoryRequest(url) {
-  var p = pathOf(url);
+  const p = pathOf(url);
 
   return p.indexOf('historial') !== -1 ||
     p.indexOf('bitacora') !== -1 ||
@@ -340,8 +340,8 @@ function isHistoryRequest(url) {
 }
 
 function isAppShellAsset(request) {
-  var url = new URL(request.url);
-  var p = pathOf(url);
+  const url = new URL(request.url);
+  const p = pathOf(url);
 
   return request.mode === 'navigate' ||
     p.endsWith('.html') ||
@@ -365,6 +365,9 @@ self.addEventListener('install', function (event) {
       return cache.addAll(APP_SHELL);
     }).then(function () {
       return self.skipWaiting();
+    }).catch(function (error) {
+      console.error('[SW] Falló el precache del App Shell:', error);
+      throw error;
     })
   );
 });
@@ -389,19 +392,22 @@ self.addEventListener('activate', function (event) {
       });
     }).then(function () {
       return self.clients.claim();
+    }).catch(function (error) {
+      console.error('[SW] Falló la activación / limpieza de caché:', error);
+      throw error;
     })
   );
 });
 
 self.addEventListener('fetch', function (event) {
-  var request = event.request;
+  const request = event.request;
 
   // No cachear mutaciones. Outbox/Background Sync es responsabilidad del Integrante 3.
   if (request.method !== 'GET') {
     return;
   }
 
-  var url;
+  let url;
 
   try {
     url = new URL(request.url);

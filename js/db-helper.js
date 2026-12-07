@@ -5,8 +5,7 @@
  * Restricciones:
  * - 100% JavaScript Vanilla.
  * - Sin librerías externas (idb, Dexie, PouchDB, etc.).
- * - Cero async / await.
- * - Toda asincronía usa new Promise, .then(), .catch() y Promise.all().
+ * - Asincronía con new Promise, .then(), .catch() y Promise.all().
  * - Transacciones resuelven únicamente en tx.oncomplete y rechazan en tx.onerror/tx.onabort.
  *
  * Object Stores obligatorios:
@@ -18,24 +17,24 @@
 (function (global) {
   'use strict';
 
-  var DB_NAME = 'techfix_campo_db';
+  const DB_NAME = 'techfix_campo_db';
   // Versión 2 agrega alias/índices de sincronización sin borrar datos existentes.
-  var DB_VERSION = 2;
+  const DB_VERSION = 2;
 
-  var STORES = {
+  const STORES = {
     CATALOGO: 'catalogo_servicios',
     CLIENTES: 'clientes_frecuentes',
     OUTBOX: 'outbox_ordenes',
     BITACORA: 'bitacora_taller'
   };
 
-  var ESTADOS_SYNC = {
+  const ESTADOS_SYNC = {
     PENDIENTE: 'pendiente',
     SINCRONIZADO: 'sincronizado',
     RECHAZADO: 'rechazado'
   };
 
-  var ESTATUS_REPARACION = [
+  const ESTATUS_REPARACION = [
     'recibido',
     'diagnóstico',
     'en reparación',
@@ -43,13 +42,13 @@
     'entregado'
   ];
 
-  var TIPOS_OPERACION = {
+  const TIPOS_OPERACION = {
     CREAR_ORDEN: 'CREAR_ORDEN',
     ACTUALIZAR_ESTATUS: 'ACTUALIZAR_ESTATUS'
   };
 
-  var dbInstance = null;
-  var openPromise = null;
+  let dbInstance = null;
+  let openPromise = null;
 
   // =========================================================================
   // UTILIDADES
@@ -108,7 +107,7 @@
   // =========================================================================
 
   function ensureStore(db, tx, storeName, options, indexes) {
-    var store;
+    let store;
 
     if (!db.objectStoreNames.contains(storeName)) {
       store = db.createObjectStore(storeName, options);
@@ -116,8 +115,8 @@
       store = tx.objectStore(storeName);
     }
 
-    for (var i = 0; i < indexes.length; i++) {
-      var index = indexes[i];
+    for (let i = 0; i < indexes.length; i++) {
+      const index = indexes[i];
       if (!store.indexNames.contains(index.name)) {
         store.createIndex(index.name, index.keyPath, { unique: index.unique === true });
       }
@@ -144,7 +143,7 @@
         return;
       }
 
-      var request;
+      let request;
 
       try {
         request = global.indexedDB.open(DB_NAME, DB_VERSION);
@@ -155,8 +154,8 @@
       }
 
       request.onupgradeneeded = function (event) {
-        var db = event.target.result;
-        var tx = event.target.transaction;
+        const db = event.target.result;
+        const tx = event.target.transaction;
 
         // 1. Catálogo de servicios / tarifas / refacciones.
         ensureStore(db, tx, STORES.CATALOGO, { keyPath: 'codigoServicio' }, []);
@@ -242,8 +241,8 @@
   function runTransaction(storeNames, mode, worker) {
     return abrirDB().then(function (db) {
       return new Promise(function (resolve, reject) {
-        var tx;
-        var settled = false;
+        let tx;
+        let settled = false;
 
         try {
           tx = db.transaction(storeNames, mode);
@@ -300,8 +299,8 @@
    */
   function obtenerTodos(storeName) {
     return abrirDB().then(function (db) {
-      var tx = db.transaction([storeName], 'readonly');
-      var request = tx.objectStore(storeName).getAll();
+      const tx = db.transaction([storeName], 'readonly');
+      const request = tx.objectStore(storeName).getAll();
       return requestPromise(request).then(function (result) {
         return result || [];
       });
@@ -313,8 +312,8 @@
    */
   function obtenerPorClave(storeName, key) {
     return abrirDB().then(function (db) {
-      var tx = db.transaction([storeName], 'readonly');
-      var request = tx.objectStore(storeName).get(key);
+      const tx = db.transaction([storeName], 'readonly');
+      const request = tx.objectStore(storeName).get(key);
       return requestPromise(request).then(function (result) {
         return result || null;
       });
@@ -340,9 +339,9 @@
     }
 
     return runTransaction([storeName], 'readwrite', function (tx) {
-      var store = tx.objectStore(storeName);
+      const store = tx.objectStore(storeName);
 
-      for (var i = 0; i < items.length; i++) {
+      for (let i = 0; i < items.length; i++) {
         store.put(items[i]);
       }
     }).then(function () {
@@ -413,8 +412,8 @@
       return Promise.reject(new Error('folioOrden es obligatorio.'));
     }
 
-    var equipo = orden.equipo || {};
-    var numeroSerie = equipo.numeroSerie || orden.numeroSerie || '';
+    const equipo = orden.equipo || {};
+    const numeroSerie = equipo.numeroSerie || orden.numeroSerie || '';
 
     if (!isNonEmptyString(String(numeroSerie))) {
       return Promise.reject(new Error('equipo.numeroSerie es obligatorio.'));
@@ -422,8 +421,8 @@
 
     return abrirDB().then(function (db) {
       return new Promise(function (resolve, reject) {
-        var tx;
-        var settled = false;
+        let tx;
+        let settled = false;
 
         try {
           tx = db.transaction([STORES.OUTBOX, STORES.BITACORA], 'readwrite');
@@ -432,8 +431,8 @@
           return;
         }
 
-        var outboxStore = tx.objectStore(STORES.OUTBOX);
-        var bitacoraStore = tx.objectStore(STORES.BITACORA);
+        const outboxStore = tx.objectStore(STORES.OUTBOX);
+        const bitacoraStore = tx.objectStore(STORES.BITACORA);
 
         function rejectOnce(error) {
           if (settled) {
@@ -452,10 +451,10 @@
           rejectOnce(error);
         }
 
-        var checkReq = outboxStore.get(orden.folioOrden);
+        const checkReq = outboxStore.get(orden.folioOrden);
 
         checkReq.onsuccess = function () {
-          var existente = checkReq.result;
+          const existente = checkReq.result;
 
           // RN-07: integridad de órdenes ya sincronizadas.
           if (existente && isSynced(existente)) {
@@ -463,14 +462,14 @@
             return;
           }
 
-          var equipoNormalizado = Object.assign({}, equipo, {
+          const equipoNormalizado = Object.assign({}, equipo, {
             numeroSerie: String(numeroSerie).trim(),
             accesoriosRecibidos: equipo.accesoriosRecibidos || [],
             fotosEvidenciaBase64: equipo.fotosEvidenciaBase64 || orden.fotosEvidenciaBase64 || []
           });
 
-          var ahora = new Date().toISOString();
-          var registroOutbox = Object.assign({}, orden, {
+          const ahora = new Date().toISOString();
+          const registroOutbox = Object.assign({}, orden, {
             equipo: equipoNormalizado,
             estatusReparacion: orden.estatusReparacion || 'recibido',
             estado: ESTADOS_SYNC.PENDIENTE,
@@ -482,7 +481,7 @@
             originalReceptionLocked: orden.originalReceptionLocked === true
           });
 
-          var entradaBitacora = {
+          const entradaBitacora = {
             folioOrden: registroOutbox.folioOrden,
             numeroSerie: equipoNormalizado.numeroSerie,
             estatusReparacion: registroOutbox.estatusReparacion || 'recibido',
@@ -534,9 +533,9 @@
    */
   function obtenerOrdenesPorEstadoSync(estado) {
     return abrirDB().then(function (db) {
-      var tx = db.transaction([STORES.OUTBOX], 'readonly');
-      var index = tx.objectStore(STORES.OUTBOX).index('idx_estadoSync');
-      var request = index.getAll(estado);
+      const tx = db.transaction([STORES.OUTBOX], 'readonly');
+      const index = tx.objectStore(STORES.OUTBOX).index('idx_estadoSync');
+      const request = index.getAll(estado);
       return requestPromise(request).then(function (result) {
         return result || [];
       });
@@ -548,9 +547,9 @@
    */
   function obtenerOrdenesPorEstado(estado) {
     return abrirDB().then(function (db) {
-      var tx = db.transaction([STORES.OUTBOX], 'readonly');
-      var index = tx.objectStore(STORES.OUTBOX).index('idx_estado');
-      var request = index.getAll(estado);
+      const tx = db.transaction([STORES.OUTBOX], 'readonly');
+      const index = tx.objectStore(STORES.OUTBOX).index('idx_estado');
+      const request = index.getAll(estado);
       return requestPromise(request).then(function (result) {
         return result || [];
       });
@@ -575,7 +574,7 @@
    * Cuando pasa a 'sincronizado', marca originalReceptionLocked=true.
    */
   function actualizarEstadoSync(folioOrden, nuevoEstado, detalleError) {
-    var estadosValidos = [ESTADOS_SYNC.PENDIENTE, ESTADOS_SYNC.SINCRONIZADO, ESTADOS_SYNC.RECHAZADO];
+    const estadosValidos = [ESTADOS_SYNC.PENDIENTE, ESTADOS_SYNC.SINCRONIZADO, ESTADOS_SYNC.RECHAZADO];
 
     if (estadosValidos.indexOf(nuevoEstado) === -1) {
       return Promise.reject(new Error('Estado de sincronización inválido: ' + nuevoEstado));
@@ -583,8 +582,8 @@
 
     return abrirDB().then(function (db) {
       return new Promise(function (resolve, reject) {
-        var tx;
-        var settled = false;
+        let tx;
+        let settled = false;
 
         try {
           tx = db.transaction([STORES.OUTBOX], 'readwrite');
@@ -593,8 +592,8 @@
           return;
         }
 
-        var store = tx.objectStore(STORES.OUTBOX);
-        var req = store.get(folioOrden);
+        const store = tx.objectStore(STORES.OUTBOX);
+        const req = store.get(folioOrden);
 
         function rejectOnce(error) {
           if (settled) {
@@ -614,7 +613,7 @@
         }
 
         req.onsuccess = function () {
-          var orden = req.result;
+          const orden = req.result;
 
           if (!orden) {
             abortWith(new Error('Orden no encontrada: ' + folioOrden));
@@ -682,8 +681,8 @@
 
     return abrirDB().then(function (db) {
       return new Promise(function (resolve, reject) {
-        var tx;
-        var settled = false;
+        let tx;
+        let settled = false;
 
         try {
           tx = db.transaction([STORES.OUTBOX, STORES.BITACORA], 'readwrite');
@@ -692,9 +691,9 @@
           return;
         }
 
-        var outboxStore = tx.objectStore(STORES.OUTBOX);
-        var bitacoraStore = tx.objectStore(STORES.BITACORA);
-        var req = outboxStore.get(folioOrden);
+        const outboxStore = tx.objectStore(STORES.OUTBOX);
+        const bitacoraStore = tx.objectStore(STORES.BITACORA);
+        const req = outboxStore.get(folioOrden);
 
         function rejectOnce(error) {
           if (settled) {
@@ -714,7 +713,7 @@
         }
 
         req.onsuccess = function () {
-          var orden = req.result;
+          const orden = req.result;
 
           if (!orden) {
             abortWith(new Error('No existe la orden ' + folioOrden));
@@ -773,9 +772,9 @@
 
   function obtenerBitacoraPorFolio(folioOrden) {
     return abrirDB().then(function (db) {
-      var tx = db.transaction([STORES.BITACORA], 'readonly');
-      var index = tx.objectStore(STORES.BITACORA).index('idx_folioOrden');
-      var request = index.getAll(folioOrden);
+      const tx = db.transaction([STORES.BITACORA], 'readonly');
+      const index = tx.objectStore(STORES.BITACORA).index('idx_folioOrden');
+      const request = index.getAll(folioOrden);
       return requestPromise(request).then(function (result) {
         return result || [];
       });
@@ -784,9 +783,9 @@
 
   function obtenerBitacoraPorSerie(numeroSerie) {
     return abrirDB().then(function (db) {
-      var tx = db.transaction([STORES.BITACORA], 'readonly');
-      var index = tx.objectStore(STORES.BITACORA).index('idx_numeroSerie');
-      var request = index.getAll(String(numeroSerie || '').trim());
+      const tx = db.transaction([STORES.BITACORA], 'readonly');
+      const index = tx.objectStore(STORES.BITACORA).index('idx_numeroSerie');
+      const request = index.getAll(String(numeroSerie || '').trim());
       return requestPromise(request).then(function (result) {
         return result || [];
       });
@@ -805,26 +804,26 @@
    * @returns {Promise<{esGarantia:boolean,diasTranscurridos:number|null,registroPrevio:object|null}>}
    */
   function verificarGarantiaPorSerie(numeroSerie) {
-    var serie = numeroSerie ? String(numeroSerie).trim() : '';
+    const serie = numeroSerie ? String(numeroSerie).trim() : '';
 
     if (!serie) {
       return Promise.resolve({ esGarantia: false, diasTranscurridos: null, registroPrevio: null });
     }
 
     return obtenerBitacoraPorSerie(serie).then(function (registros) {
-      var ahoraMs = Date.now();
-      var MS_POR_DIA = 1000 * 60 * 60 * 24;
-      var mejorCoincidencia = null;
-      var menorDias = null;
+      const ahoraMs = Date.now();
+      const MS_POR_DIA = 1000 * 60 * 60 * 24;
+      let mejorCoincidencia = null;
+      let menorDias = null;
 
-      for (var i = 0; i < registros.length; i++) {
-        var reg = registros[i];
+      for (let i = 0; i < registros.length; i++) {
+        const reg = registros[i];
 
         if (reg.estatusReparacion === 'entregado' && reg.fechaRegistro) {
-          var fechaMs = Date.parse(reg.fechaRegistro);
+          const fechaMs = Date.parse(reg.fechaRegistro);
 
           if (!isNaN(fechaMs)) {
-            var dias = Math.floor((ahoraMs - fechaMs) / MS_POR_DIA);
+            const dias = Math.floor((ahoraMs - fechaMs) / MS_POR_DIA);
 
             if (dias >= 0 && dias < 30) {
               if (menorDias === null || dias < menorDias) {
@@ -852,7 +851,7 @@
   // EXPOSICIÓN GLOBAL SEGURA (window + Service Worker)
   // =========================================================================
 
-  var api = {
+  const api = {
     DB_NAME: DB_NAME,
     DB_VERSION: DB_VERSION,
     STORES: STORES,

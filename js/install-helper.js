@@ -1,6 +1,6 @@
 /**
  * TechFix Campo - Integrante 1
- * Instalabilidad PWA sin frameworks, sin librerías externas, sin async/await.
+ * Instalabilidad PWA sin frameworks, sin librerías externas; asincronía con promesas.
  *
  * - Android/Chrome: beforeinstallprompt + prompt() + userChoice + appinstalled.
  * - iOS/Safari: detección de dispositivo + guía manual Compartir → Agregar a inicio.
@@ -9,18 +9,18 @@
 (function (window) {
   'use strict';
 
-  var deferredPrompt = null;
-  var BANNER_ID = 'techfix-install-banner';
-  var GUIDE_ID = 'techfix-ios-install-guide';
+  let deferredPrompt = null;
+  const BANNER_ID = 'techfix-install-banner';
+  const GUIDE_ID = 'techfix-ios-install-guide';
 
   // =========================================================================
   // DETECCIÓN
   // =========================================================================
 
   function isIOSDevice() {
-    var ua = (window.navigator.userAgent || '').toLowerCase();
-    var platform = (window.navigator.platform || '').toLowerCase();
-    var maxTouchPoints = window.navigator.maxTouchPoints || 0;
+    const ua = (window.navigator.userAgent || '').toLowerCase();
+    const platform = (window.navigator.platform || '').toLowerCase();
+    const maxTouchPoints = window.navigator.maxTouchPoints || 0;
 
     // iPadOS 13+ puede reportar MacIntel; se detecta por touch.
     return /iphone|ipad|ipod/.test(ua) ||
@@ -35,7 +35,7 @@
   }
 
   function isAndroidChrome() {
-    var ua = (window.navigator.userAgent || '').toLowerCase();
+    const ua = (window.navigator.userAgent || '').toLowerCase();
     return /android/.test(ua) && /chrome|crios/.test(ua) && !/edg|opr/.test(ua);
   }
 
@@ -44,7 +44,7 @@
   // =========================================================================
 
   function hideElement(id) {
-    var el = document.getElementById(id);
+    const el = document.getElementById(id);
     if (el && el.parentNode) {
       el.parentNode.removeChild(el);
     }
@@ -65,21 +65,21 @@
 
     hideElement(id);
 
-    var banner = document.createElement('div');
+    const banner = document.createElement('div');
     banner.id = id || BANNER_ID;
     banner.className = 'install-banner';
     banner.setAttribute('role', 'region');
     banner.setAttribute('aria-label', 'Instalación de aplicación');
 
-    var p = document.createElement('p');
+    const p = document.createElement('p');
     p.textContent = message;
 
-    var button = document.createElement('button');
+    const button = document.createElement('button');
     button.type = 'button';
     button.textContent = buttonLabel;
     button.addEventListener('click', onClick);
 
-    var close = document.createElement('button');
+    const close = document.createElement('button');
     close.type = 'button';
     close.textContent = 'Cerrar';
     close.addEventListener('click', function () {
@@ -111,14 +111,14 @@
   }
 
   /**
-   * Muestra el prompt nativo. No usa async/await.
+   * Muestra el prompt nativo usando promesas explícitas.
    */
   function promptInstall() {
     if (!deferredPrompt) {
       return Promise.resolve({ outcome: 'unavailable', platform: 'unknown' });
     }
 
-    var event = deferredPrompt;
+    const event = deferredPrompt;
     deferredPrompt = null;
     hideInstallBanner();
 
