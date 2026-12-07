@@ -34,6 +34,17 @@
     return elemento ? String(elemento.value || '').trim() : '';
   }
 
+  /** Notifica a la vista Recepción cada cambio de resultado de la visita. */
+  function establecerResultado(resultado) {
+    ultimoResultado = resultado;
+
+    try {
+      window.dispatchEvent(new CustomEvent('techfix-visita', { detail: resultado }));
+    } catch (ignore) { /* la vista puede no estar suscrita */ }
+
+    return resultado;
+  }
+
   function crear(tag, opciones) {
     var elemento = document.createElement(tag);
     var config = opciones || {};
@@ -189,7 +200,7 @@
     }
 
     pendienteValidacion = { cliente: cliente };
-    ultimoResultado = null;
+    establecerResultado(null);
     mostrarAviso(true);
     mostrarEstado('Revisa el aviso de privacidad y confirma para usar tu ubicación.', 'info');
 
@@ -229,7 +240,7 @@
         );
 
         resultado.notaAclaratoria = null;
-        ultimoResultado = resultado;
+        establecerResultado(resultado);
         renderResultado(resultado);
         mostrarEstado(resultado.observacion, resultado.ubicacion_discrepante ? 'warning' : 'success');
 
@@ -247,7 +258,7 @@
           timestamp: Date.now()
         };
 
-        ultimoResultado = resultadoFallo;
+        establecerResultado(resultadoFallo);
         mostrarEstado(mensaje + ' Activa el Plan B para capturar la referencia.', 'error');
         activarPlanB();
 
@@ -272,6 +283,7 @@
 
     ultimoResultado.notaAclaratoria = texto;
     ultimoResultado.notaAclaratoriaFecha = new Date().toISOString();
+    establecerResultado(ultimoResultado);
     renderResultado(ultimoResultado);
     mostrarEstado('Nota aclaratoria registrada. Puedes continuar con la recepción.', 'success');
 
@@ -319,7 +331,7 @@
       timestamp: Date.now()
     };
 
-    ultimoResultado = resultado;
+    establecerResultado(resultado);
     renderResultado(resultado);
     mostrarEstado('Referencia manual registrada.', 'success');
 
@@ -328,6 +340,13 @@
 
   function obtenerUltimoResultado() {
     return ultimoResultado ? Object.assign({}, ultimoResultado) : null;
+  }
+
+  /** Reinicia la validación al cambiar de servicio o de vista. */
+  function reiniciar() {
+    pendienteValidacion = null;
+    establecerResultado(null);
+    return Promise.resolve(true);
   }
 
   /** Construye la tarjeta dentro del contenedor de la vista Recepción. */
@@ -529,6 +548,7 @@
     confirmarNotaAclaratoria: confirmarNotaAclaratoria,
     activarPlanB: activarPlanB,
     guardarPlanB: guardarPlanB,
-    obtenerUltimoResultado: obtenerUltimoResultado
+    obtenerUltimoResultado: obtenerUltimoResultado,
+    reiniciar: reiniciar
   };
 })(window);

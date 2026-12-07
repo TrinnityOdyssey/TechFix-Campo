@@ -1,39 +1,25 @@
 /**
  * TechFix Campo - Integrante 3
  * Módulo de hardware: cámara iOS-safe con permiso dinámico, aviso ético,
- * preview local (frontal/trasera) y captura comprimida en canvas.
+ * preview local (frontal/trasera) y captura comprimida en canvas (RN-02).
  *
- * ---------------------------------------------------------------------
- * USO (cómo consumir este módulo desde otros archivos):
+ * La sección #camara-section NO vive permanentemente en el App Shell: se
+ * monta dentro del apartado de evidencia que la solicite y se desmonta al
+ * cambiar de vista. Así el visor nunca queda visible en Órdenes, Cotizador
+ * ni Taller.
  *
- *   // 1) Botón principal: cambia solo entre "Permitir acceso a camara"
- *   //    (sin permiso) y "encender camara" (permiso ya concedido):
- *   document.getElementById('btn-preparar-camara').click();
- *   // OJO: aceptar el aviso concede el permiso pero NO deja la cámara activa;
- *   //      sólo se enciende al pulsar "encender camara".
+ * API pública (window.TechFixCamara):
+ *   iniciar(modo)        -> Promise<boolean>
+ *   detener()            -> libera tracks y limpia referencias
+ *   alternar()           -> alterna frontal/trasera
+ *   capturar(opciones)   -> Promise<foto> JPEG 800px / calidad 0.7 (RN-02)
+ *   tienePermiso()       -> boolean
+ *   actualizarMensajeEstado(mensaje, tipo)
+ *   montar(contenedor)   -> coloca la sección dentro del apartado de evidencia
+ *   ocultar()            -> desmonta, oculta y detiene TODO (tracks/temporizadores)
  *
- *   // 2) Encender directamente desde app.js u otro módulo:
- *   window.TechFixCamara.iniciar('user')          // 'user' = frontal
- *   window.TechFixCamara.iniciar('environment')   // 'environment' = trasera
- *     .then(function () { console.log('Preview listo'); })
- *     .catch(function (err) { console.error('Cámara:', err.message); });
- *
- *   // 3) Capturar evidencia y persistirla con el Integrante 2:
- *   window.TechFixCamara.capturar({ calidad: 0.7, anchoMax: 1280 })
- *     .then(function (foto) {
- *       return window.TechFixDB.guardarNuevaOrden({
- *         folioOrden: 'TF-001',
- *         equipo: { numeroSerie: 'ABC123', fotosEvidenciaBase64: [foto.base64] }
- *       });
- *     });
- *
- *   // 4) Apagar / liberar el stream:
- *   window.TechFixCamara.detener();
- *
- * NOTA: el visor es exactamente <video id="visor-camara" autoplay playsinline muted></video>.
- * playsinline es indispensable en iOS/Safari para NO abrir el reproductor a
- * pantalla completa. iniciarCamara() y detenerCamaraActiva() siguen globales.
- * ---------------------------------------------------------------------
+ * Al capturar se emite `techfix-foto` con la foto; la vista de Recepción la
+ * recoge para construir la evidencia RN-01.
  */
 'use strict';
 
@@ -41,10 +27,35 @@ let streamActual = null;
 let modoCamaraActual = 'environment'; // 'environment' = trasera | 'user' = frontal
 
 // Estado del permiso: 'granted' | 'prompt' | 'denied' | 'unknown'.
-// Safari/iOS no expone Permissions API para 'camera', por eso se complementa
-// con un flag local que se activa tras el primer getUserMedia() exitoso.
 let permisoEstado = 'unknown';
 let permisoLocal = false;
+
+// Control de ciclo de vida: la cámara sólo existe mientras un apartado de
+// evidencia esté montado. `generacion` invalida stream asíncronos tardíos.
+let contextoActivo = false;
+let generacion = 0;
+let temporizadorMontaje = null;
+
+// Referencias en caché: la sección se desmonta del DOM, por lo que no se
+// pueden usar document.getElementById() después de ocultarla.
+const refs = {
+  aviso: document.getElementById('aviso-permiso'),
+  confirmar: document.getElementById('btn-confirmar-permiso'),
+  seccion: document.getElementById('camara-section'),
+  botonPreparar: document.getElementById('btn-preparar-camara'),
+  preview: document.getElementById('camara-preview-container'),
+  visor: document.getElementById('visor-camara'),
+  poster: document.getElementById('camara-ultimo-frame'),
+  sinSenal: document.getElementById('camara-sin-senal'),
+  btnTrasera: document.getElementById('btn-camara-trasera'),
+  btnFrontal: document.getElementById('btn-camara-frontal'),
+  btnCapturar: document.getElementById('btn-capturar-foto'),
+  btnApagar: document.getElementById('btn-apagar-camara'),
+  estado: document.getElementById('camara-estado'),
+  canvas: document.getElementById('camera-canvas')
+};
+
+const seccionCamara = refs.seccion;
 
 try {
   permisoLocal = sessionStorage.getItem('techfix-camara-permiso') === '1';
@@ -52,21 +63,18 @@ try {
 
 // --- Utilidades -------------------------------------------------------
 
-/** Visor iOS-safe exigido por el App Shell: <video id="visor-camara">. */
-function obtenerVisor() {
-  return document.getElementById('visor-camara');
+function limpiarTemporizadores() {
+  if (temporizadorMontaje !== null) {
+    clearTimeout(temporizadorMontaje);
+    temporizadorMontaje = null;
+  }
 }
 
-/**
- * Estado en pantalla + toast. Reemplaza al antiguo actualizarMensajeEstado()
- * que se llamaba pero no existía y causaba ReferenceError al pedir permiso.
- */
 function actualizarMensajeEstado(mensaje, tipo) {
   tipo = tipo || 'info';
 
-  const elemento = document.getElementById('camara-estado');
-  if (elemento) {
-    elemento.textContent = mensaje;
+  if (refs.estado) {
+    refs.estado.textContent = mensaje;
   }
 
   if (window.App && typeof window.App.showToast === 'function') {
@@ -76,23 +84,15 @@ function actualizarMensajeEstado(mensaje, tipo) {
   }
 }
 
-/** Registra listeners sólo si el elemento existe (App Shell dinámico). */
-function on(id, evento, handler) {
-  const elemento = document.getElementById(id);
-  if (elemento) {
-    elemento.addEventListener(evento, handler);
-  }
-}
-
 function tienePermiso() {
   return permisoEstado === 'granted' || permisoLocal === true;
 }
 
-/** Texto exacto del botón principal según el estado del permiso. */
 function actualizarBotonCamara() {
-  const boton = document.getElementById('btn-preparar-camara');
-  if (boton) {
-    boton.textContent = tienePermiso() ? 'encender camara' : 'Permitir acceso a camara';
+  if (refs.botonPreparar) {
+    refs.botonPreparar.textContent = tienePermiso()
+      ? 'encender camara'
+      : 'Permitir acceso a camara';
   }
 }
 
@@ -107,7 +107,6 @@ function marcarPermisoConcedido() {
   actualizarBotonCamara();
 }
 
-/** Consulta Permissions API cuando está disponible; si no, usa el flag local. */
 function consultarPermiso() {
   actualizarBotonCamara();
 
@@ -118,7 +117,6 @@ function consultarPermiso() {
 
   let consulta;
   try {
-    // Firefox/Safari pueden lanzar en síncrono si no soportan el nombre.
     consulta = navigator.permissions.query({ name: 'camera' });
   } catch (ignore) {
     actualizarVisor(tienePermiso());
@@ -142,7 +140,6 @@ function consultarPermiso() {
       }
 
       actualizarBotonCamara();
-      // Si ya hay permiso, se muestra la preview anterior (último frame).
       actualizarVisor(tienePermiso());
       return permisoEstado;
     })
@@ -155,76 +152,70 @@ function consultarPermiso() {
 // --- Visor y preview anterior -----------------------------------------
 
 /**
- * Muestra: video activo, último frame guardado (preview anterior) o mensaje.
- * @param {boolean} forzarApertura true si el permiso ya existe y queremos
- *                                  mostrar el visor aunque esté apagado.
+ * Muestra video activo, último frame o mensaje. Si no hay apartado de
+ * evidencia montado, TODO queda oculto.
  */
 function actualizarVisor(forzarApertura) {
-  const contenedor = document.getElementById('camara-preview-container');
-  const video = obtenerVisor();
-  const poster = document.getElementById('camara-ultimo-frame');
-  const sinSenal = document.getElementById('camara-sin-senal');
   const activo = !!streamActual;
-  const hayPoster = !!(poster && poster.src);
+  const hayPoster = !!(refs.poster && refs.poster.src);
 
-  if (video) {
-    video.hidden = !activo;
+  if (!contextoActivo) {
+    if (refs.preview) { refs.preview.hidden = true; }
+    if (refs.visor) { refs.visor.hidden = true; }
+    return;
   }
-  if (poster) {
-    poster.hidden = activo || !hayPoster;
+
+  if (refs.visor) {
+    refs.visor.hidden = !activo;
   }
-  if (sinSenal) {
-    sinSenal.hidden = activo || hayPoster;
+  if (refs.poster) {
+    refs.poster.hidden = activo || !hayPoster;
+  }
+  if (refs.sinSenal) {
+    refs.sinSenal.hidden = activo || hayPoster;
     if (!activo && !hayPoster) {
-      sinSenal.textContent = tienePermiso()
+      refs.sinSenal.textContent = tienePermiso()
         ? 'Permiso concedido. Pulsa «encender camara» para iniciar la vista previa.'
         : 'Activando cámara…';
     }
   }
-  if (contenedor) {
-    contenedor.hidden = !activo && !hayPoster && !forzarApertura;
+  if (refs.preview) {
+    refs.preview.hidden = !activo && !hayPoster && !forzarApertura;
   }
 }
 
-/** Guarda el último frame como img para poder mostrar la preview anterior. */
 function guardarUltimoFrame() {
-  const video = obtenerVisor();
-  const poster = document.getElementById('camara-ultimo-frame');
-
-  if (!video || !poster || !video.videoWidth) {
+  if (!refs.visor || !refs.poster || !refs.visor.videoWidth) {
     return;
   }
 
   try {
     const canvas = document.createElement('canvas');
-    const escala = Math.min(1, 640 / video.videoWidth);
-    canvas.width = Math.round(video.videoWidth * escala);
-    canvas.height = Math.round(video.videoHeight * escala);
-    canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
-    poster.src = canvas.toDataURL('image/jpeg', 0.6);
+    const escala = Math.min(1, 640 / refs.visor.videoWidth);
+    canvas.width = Math.round(refs.visor.videoWidth * escala);
+    canvas.height = Math.round(refs.visor.videoHeight * escala);
+    canvas.getContext('2d').drawImage(refs.visor, 0, 0, canvas.width, canvas.height);
+    refs.poster.src = canvas.toDataURL('image/jpeg', 0.6);
   } catch (ignore) { /* frame no disponible: se muestra el placeholder */ }
 }
 
+function hayPosterGuardado() {
+  return !!(refs.poster && refs.poster.src);
+}
+
 function mostrarAviso(visible) {
-  const aviso = document.getElementById('aviso-permiso');
-  if (!aviso) {
+  if (!refs.aviso || (!contextoActivo && visible)) {
     return;
   }
 
-  aviso.hidden = !visible;
+  refs.aviso.hidden = !visible;
 
-  if (visible) {
-    const confirmar = document.getElementById('btn-confirmar-permiso');
-    if (confirmar) {
-      confirmar.focus(); // un alertdialog debe recibir el foco al abrirse
-    }
-
-    // El aviso está arriba de la página: lo hacemos visible aunque el
-    // usuario haya pulsado el botón desde más abajo.
+  if (visible && refs.confirmar) {
+    refs.confirmar.focus();
     try {
-      aviso.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      refs.aviso.scrollIntoView({ behavior: 'smooth', block: 'center' });
     } catch (ignore) {
-      aviso.scrollIntoView(true); // navegadores antiguos
+      refs.aviso.scrollIntoView(true);
     }
   }
 }
@@ -232,17 +223,16 @@ function mostrarAviso(visible) {
 // --- Ciclo de vida del stream ----------------------------------------
 
 /**
- * Apaga el stream y libera el hardware.
- * @param {object} opciones
- *   guardarFrame: false -> no guarda el frame (tras conceder permiso, donde
- *                          la cámara nunca debió quedar activa)
- *   forzarVisor:  true  -> deja visible el placeholder con el estado
+ * Apaga el stream y libera el hardware. Siempre detiene TODOS los tracks.
+ * @param {object} opciones {guardarFrame:false, forzarVisor:boolean}
  */
 function detenerCamaraActiva(opciones) {
   opciones = opciones && typeof opciones === 'object' ? opciones : {};
 
-  if (opciones.guardarFrame !== false) {
-    guardarUltimoFrame(); // conserva la preview anterior antes de apagar
+  limpiarTemporizadores();
+
+  if (opciones.guardarFrame !== false && contextoActivo) {
+    guardarUltimoFrame();
   }
 
   if (streamActual) {
@@ -250,27 +240,28 @@ function detenerCamaraActiva(opciones) {
     streamActual = null;
   }
 
-  const visor = obtenerVisor();
-  if (visor) {
-    visor.srcObject = null;
+  if (refs.visor) {
+    refs.visor.srcObject = null;
   }
 
   actualizarVisor(opciones.forzarVisor === true || hayPosterGuardado());
   actualizarBotonCamara();
 }
 
-function hayPosterGuardado() {
-  const poster = document.getElementById('camara-ultimo-frame');
-  return !!(poster && poster.src);
-}
-
 /**
  * Pide permiso y muestra la vista previa en vivo.
- * @param {string} modo 'environment' (trasera) o 'user' (frontal)
  * @returns {Promise<boolean>} true si el preview quedó activo
  */
 function iniciarCamara(modo) {
-  detenerCamaraActiva();
+  if (!contextoActivo || !seccionCamara) {
+    return Promise.reject(new Error(
+      'La cámara sólo puede activarse desde un apartado de evidencia.'
+    ));
+  }
+
+  detenerCamaraActiva({ guardarFrame: false });
+  generacion += 1;
+  const token = generacion;
 
   modo = modo === 'user' ? 'user' : 'environment';
   modoCamaraActual = modo;
@@ -281,8 +272,6 @@ function iniciarCamara(modo) {
     return Promise.reject(sinSoporte);
   }
 
-  // 'ideal' en vez de 'exact': si el equipo no tiene esa dirección, el
-  // navegador usa la disponible en lugar de lanzar OverconstrainedError.
   const restricciones = {
     video: { facingMode: { ideal: modo } },
     audio: false
@@ -290,21 +279,25 @@ function iniciarCamara(modo) {
 
   return navigator.mediaDevices.getUserMedia(restricciones)
     .then(function (stream) {
-      streamActual = stream;
-      marcarPermisoConcedido(); // el botón pasa a decir "encender camara"
+      // Si el usuario cambió de vista mientras pedía permiso, el stream
+      // llega tarde: se detiene aquí mismo y nunca queda colgado.
+      if (token !== generacion || !contextoActivo) {
+        stream.getTracks().forEach(function (track) { track.stop(); });
+        throw new Error('La cámara se cerró al cambiar de vista.');
+      }
 
-      const visorVideo = obtenerVisor();
-      if (!visorVideo) {
+      streamActual = stream;
+      marcarPermisoConcedido();
+
+      if (!refs.visor) {
         throw new Error('No se encontró <video id="visor-camara"> en el App Shell.');
       }
 
-      visorVideo.srcObject = stream;
-      visorVideo.hidden = false;
+      refs.visor.srcObject = stream;
+      refs.visor.hidden = false;
       actualizarVisor();
 
-      // autoplay + muted + playsinline suele bastar, pero play() explícito
-      // garantiza el preview tras el gesto del usuario en iOS.
-      const reproduccion = visorVideo.play();
+      const reproduccion = refs.visor.play();
       if (reproduccion && typeof reproduccion.catch === 'function') {
         reproduccion.catch(function () { /* autoplay bloqueado: ya hay frame */ });
       }
@@ -316,8 +309,12 @@ function iniciarCamara(modo) {
       return true;
     })
     .catch(function (error) {
-      let mensaje;
+      if (streamActual) {
+        streamActual.getTracks().forEach(function (track) { track.stop(); });
+        streamActual = null;
+      }
 
+      let mensaje;
       if (error.name === 'NotAllowedError' || error.name === 'PermissionDeniedError') {
         mensaje = 'Permiso denegado. Pulsa «Permitir acceso a camara» y habilítalo en el navegador.';
       } else if (error.name === 'NotFoundError' || error.name === 'DevicesNotFoundError') {
@@ -327,11 +324,11 @@ function iniciarCamara(modo) {
       } else if (error.name === 'OverconstrainedError') {
         mensaje = 'El dispositivo no cumple las restricciones solicitadas.';
       } else {
-        mensaje = 'Error al acceder al hardware: ' + error.message;
+        mensaje = error.message || 'Error al acceder al hardware.';
       }
 
       actualizarMensajeEstado(mensaje, 'error');
-      throw error; // los llamadores pueden reaccionar; ver USO al inicio del archivo
+      throw error;
     });
 }
 
@@ -341,43 +338,136 @@ function alternarCamara() {
 }
 
 /**
- * Captura el frame actual, lo dibuja en #camera-canvas y devuelve un JPEG
- * comprimido como base64 SIN el prefijo 'data:image/jpeg;base64,'.
- * @returns {Promise<{base64:string, dataUrl:string, ancho:number, alto:number}>}
+ * RN-02: captura el frame, lo dibuja en #camera-canvas y devuelve un JPEG
+ * comprimido a 800 px de ancho máximo con calidad 0.7.
+ * @returns {Promise<{base64:string,dataUrl:string,ancho:number,alto:number,
+ *                    origen:string,modo:string,mimeType:string,calidad:number,fechaCaptura:string}>}
  */
 function capturar(opciones) {
   opciones = opciones || {};
-  const calidad = typeof opciones.calidad === 'number' ? opciones.calidad : 0.7;
-  const anchoMax = opciones.anchoMax || 1280;
 
-  const video = obtenerVisor();
-  const canvas = document.getElementById('camera-canvas');
+  const calidad = 0.7;
+  const anchoSolicitado = Number(opciones.anchoMax);
+  const anchoMax = Math.min(800, isFinite(anchoSolicitado) && anchoSolicitado > 0
+    ? anchoSolicitado
+    : 800);
 
-  if (!video || !video.videoWidth || !canvas) {
+  if (!contextoActivo || !refs.visor || !refs.visor.videoWidth || !refs.canvas) {
     return Promise.reject(new Error('No hay un frame de cámara listo para capturar.'));
   }
 
-  const escala = Math.min(1, anchoMax / video.videoWidth);
-  const ancho = Math.round(video.videoWidth * escala);
-  const alto = Math.round(video.videoHeight * escala);
+  const escala = Math.min(1, anchoMax / refs.visor.videoWidth);
+  const ancho = Math.round(refs.visor.videoWidth * escala);
+  const alto = Math.round(refs.visor.videoHeight * escala);
 
-  canvas.width = ancho;
-  canvas.height = alto;
-  canvas.getContext('2d').drawImage(video, 0, 0, ancho, alto);
+  refs.canvas.width = ancho;
+  refs.canvas.height = alto;
+  refs.canvas.getContext('2d').drawImage(refs.visor, 0, 0, ancho, alto);
 
-  const dataUrl = canvas.toDataURL('image/jpeg', calidad);
-  const base64 = dataUrl.split(',')[1] || '';
+  const dataUrl = refs.canvas.toDataURL('image/jpeg', calidad);
+  const foto = {
+    base64: dataUrl.split(',')[1] || '',
+    dataUrl: dataUrl,
+    ancho: ancho,
+    alto: alto,
+    origen: 'TechFixCamara',
+    modo: modoCamaraActual,
+    mimeType: 'image/jpeg',
+    calidad: calidad,
+    fechaCaptura: new Date().toISOString()
+  };
 
   actualizarMensajeEstado('Foto capturada (' + ancho + 'x' + alto + ')', 'success');
-  return Promise.resolve({ base64: base64, dataUrl: dataUrl, ancho: ancho, alto: alto });
+
+  try {
+    window.dispatchEvent(new CustomEvent('techfix-foto', { detail: foto }));
+  } catch (ignore) { /* la vista puede no estar suscrita */ }
+
+  return Promise.resolve(foto);
+}
+
+// --- Montaje / desmontaje ---------------------------------------------
+
+/** Coloca la sección de evidencia dentro del contenedor indicado. */
+function montar(contenedor) {
+  if (!contenedor || !seccionCamara) {
+    return Promise.resolve(false);
+  }
+
+  limpiarTemporizadores();
+
+  if (seccionCamara.parentNode !== contenedor) {
+    if (seccionCamara.parentNode) {
+      seccionCamara.parentNode.removeChild(seccionCamara);
+    }
+    contenedor.appendChild(seccionCamara);
+  }
+
+  seccionCamara.hidden = false;
+  contextoActivo = true;
+  generacion += 1;
+
+  mostrarAviso(false);
+  consultarPermiso();
+  actualizarBotonCamara();
+  actualizarVisor(tienePermiso());
+
+  temporizadorMontaje = setTimeout(function () {
+    temporizadorMontaje = null;
+    if (contextoActivo) {
+      actualizarVisor(tienePermiso());
+    }
+  }, 0);
+
+  return Promise.resolve(true);
+}
+
+/**
+ * Oculta y desmonta la cámara: detiene todos los tracks, limpia referencias
+ * del visor, borra la preview anterior y cancela temporizadores pendientes.
+ */
+function ocultar() {
+  contextoActivo = false;
+  generacion += 1;
+  limpiarTemporizadores();
+  detenerCamaraActiva({ guardarFrame: false, forzarVisor: false });
+  mostrarAviso(false);
+
+  if (refs.visor) {
+    refs.visor.srcObject = null;
+    refs.visor.hidden = true;
+  }
+  if (refs.poster && refs.poster.src) {
+    refs.poster.removeAttribute('src');
+  }
+  if (refs.sinSenal) {
+    refs.sinSenal.hidden = true;
+  }
+  if (refs.preview) {
+    refs.preview.hidden = true;
+  }
+  if (refs.estado) {
+    refs.estado.textContent = '';
+  }
+  if (seccionCamara) {
+    seccionCamara.hidden = true;
+    if (seccionCamara.parentNode) {
+      seccionCamara.parentNode.removeChild(seccionCamara);
+    }
+  }
+
+  return Promise.resolve(true);
 }
 
 // --- Cableado del App Shell ------------------------------------------
 
-// Botón principal con texto dinámico:
-//   sin permiso -> "Permitir acceso a camara" (muestra el aviso ético)
-//   con permiso  -> "encender camara" y muestra la preview anterior
-on('btn-preparar-camara', 'click', function () {
+function on(elemento, evento, handler) {
+  if (elemento) {
+    elemento.addEventListener(evento, handler);
+  }
+}
+
+on(refs.botonPreparar, 'click', function () {
   if (tienePermiso()) {
     iniciarCamara(modoCamaraActual).catch(function () { /* error ya mostrado */ });
   } else {
@@ -385,16 +475,17 @@ on('btn-preparar-camara', 'click', function () {
   }
 });
 
-on('btn-cancelar-permiso', 'click', function () {
+on(refs.cancelar, 'click', function () {
   mostrarAviso(false);
-  actualizarMensajeEstado('Acceso a cámara cancelado.');
+  if (refs.estado) {
+    refs.estado.textContent = 'Acceso a cámara cancelado.';
+  }
 });
 
-on('btn-confirmar-permiso', 'click', function () {
+on(refs.confirmar, 'click', function () {
   mostrarAviso(false);
-  // getUserMedia se usa sólo para que el navegador pida/valide el permiso.
-  // Al concederlo se apaga el stream: la cámara NO queda activa. El usuario
-  // debe pulsar "encender camara" para volver a prenderla.
+  // getUserMedia valida el permiso; se apaga enseguida para no dejar la
+  // cámara encendida sin una acción explícita del usuario.
   iniciarCamara(modoCamaraActual)
     .then(function () {
       detenerCamaraActiva({ guardarFrame: false, forzarVisor: true });
@@ -406,21 +497,20 @@ on('btn-confirmar-permiso', 'click', function () {
     .catch(function () { /* error ya mostrado por iniciarCamara */ });
 });
 
-// Cámara frontal y trasera explícitas.
-on('btn-camara-trasera', 'click', function () {
+on(refs.btnTrasera, 'click', function () {
   iniciarCamara('environment').catch(function () { /* error ya mostrado */ });
 });
 
-on('btn-camara-frontal', 'click', function () {
+on(refs.btnFrontal, 'click', function () {
   iniciarCamara('user').catch(function () { /* error ya mostrado */ });
 });
 
-on('btn-apagar-camara', 'click', function () {
+on(refs.btnApagar, 'click', function () {
   detenerCamaraActiva();
   actualizarMensajeEstado('Cámara apagada. Se conserva la última vista previa.');
 });
 
-on('btn-capturar-foto', 'click', function () {
+on(refs.btnCapturar, 'click', function () {
   capturar().catch(function (error) {
     actualizarMensajeEstado(error.message, 'error');
   });
@@ -435,7 +525,8 @@ document.addEventListener('visibilitychange', function () {
 window.addEventListener('pagehide', detenerCamaraActiva);
 
 // --- Arranque ---------------------------------------------------------
-consultarPermiso(); // fija el texto del botón y recupera la preview anterior
+consultarPermiso();
+ocultar(); // estado inicial: fuera de la pantalla hasta que se monte evidencia
 
 // --- API pública -------------------------------------------------------
 window.TechFixCamara = {
@@ -445,5 +536,8 @@ window.TechFixCamara = {
   capturar: capturar,
   tienePermiso: tienePermiso,
   actualizarMensajeEstado: actualizarMensajeEstado,
-  get modo() { return modoCamaraActual; }
+  montar: montar,
+  ocultar: ocultar,
+  get modo() { return modoCamaraActual; },
+  get montada() { return contextoActivo; }
 };

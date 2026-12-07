@@ -50,12 +50,23 @@
     ordenes: []
   };
 
+  // Estado de la recepción completa (RN-01..RN-05).
+  var recepcionState = {
+    catalogo: [],
+    fotos: [],
+    visita: null,
+    garantia: null,
+    cotizacion: null,
+    secuencia: 0
+  };
+
   // Inicialización
   function init() {
     setupServiceWorker();
     setupNavigation();
     setupOnlineOfflineDetection();
     setupSWMessages();
+    setupIntegracionesRecepcion();
     loadView(currentView);
     updateSyncStatus();
   }
@@ -90,21 +101,23 @@
   function loadView(viewName) {
     const container = document.getElementById('view-container');
 
+    // La cámara nunca sobrevive a un cambio de vista: se desmonta y se
+    // detienen todos los tracks ANTES de reemplazar el contenido.
+    if (window.TechFixCamara && typeof window.TechFixCamara.ocultar === 'function') {
+      window.TechFixCamara.ocultar();
+    }
+    if (window.TechFixVisita && typeof window.TechFixVisita.reiniciar === 'function') {
+      window.TechFixVisita.reiniciar();
+    }
+
     // Mostrar loading
     container.innerHTML = '<div class="loading-state"><div class="spinner"></div><p>Cargando...</p></div>';
 
-    // Simular carga de vista (aquí cada integrante implementará su módulo)
     return delay(500)
       .then(function() {
         switch(viewName) {
           case 'recepcion':
-            container.innerHTML =
-              '<h2>📋 Recepción de Equipos</h2>' +
-              '<p class="mt-2">Validación de visita (Integrante 3). La lógica de negocio del Integrante 4 se conectará aquí.</p>' +
-              '<div id="visita-container"></div>';
-            if (window.TechFixVisita && typeof window.TechFixVisita.montar === 'function') {
-              window.TechFixVisita.montar(document.getElementById('visita-container'));
-            }
+            renderRecepcion(container);
             break;
           case 'ordenes':
             if (typeof renderPanelTaller === 'function') {
@@ -268,6 +281,550 @@
   }
 
   // =========================================================================
+  // =========================================================================
+  // RECEPCIÓN COMPLETA (RN-01..RN-05)
+  // =========================================================================
+
+  /** Suscripciones globales a los eventos emitidos por cámara y visita. */
+  function setupIntegracionesRecepcion() {
+    window.addEventListener('techfix-foto', function(event) {
+      if (currentView !== 'recepcion' || !event.detail || !event.detail.base64) {
+        return;
+      }
+
+      if (recepcionState.fotos.length >= 3) {
+        showToast('Máximo 3 fotografías por recepción (RN-01).', 'warning');
+        return;
+      }
+
+      recepcionState.fotos.push(event.detail);
+      renderizarFotosRecepcion();
+      showToast('Foto ' + recepcionState.fotos.length + ' de 3 agregada a la evidencia.', 'success');
+    });
+
+    window.addEventListener('techfix-visita', function(event) {
+      if (currentView !== 'recepcion') {
+        return;
+      }
+
+      recepcionState.visita = event.detail || null;
+      actualizarVisitaRecepcion();
+    });
+  }
+
+  function renderizarFotosRecepcion() {
+    const contenedor = document.getElementById('rec-fotos');
+    const contador = document.getElementById('rec-fotos-contador');
+
+    if (!contenedor) {
+      return;
+    }
+
+    contenedor.textContent = '';
+
+    recepcionState.fotos.forEach(function(foto, indice) {
+      const tarjeta = document.createElement('div');
+      tarjeta.className = 'rec-foto';
+
+      const imagen = document.createElement('img');
+      imagen.src = foto.dataUrl || ('data:image/jpeg;base64,' + foto.base64);
+      imagen.alt = 'Evidencia ' + (indice + 1);
+
+      const etiqueta = document.createElement('span');
+      etiqueta.textContent = (indice + 1) + '. ' +
+        (foto.modo === 'user' ? 'Frontal' : 'Trasera') + ' · ' + foto.ancho + ' px';
+
+      const quitar = document.createElement('button');
+      quitar.type = 'button';
+      quitar.className = 'btn btn-secondary';
+      quitar.textContent = 'Quitar';
+      quitar.setAttribute('data-indice', String(indice));
+
+      tarjeta.appendChild(imagen);
+      tarjeta.appendChild(etiqueta);
+      tarjeta.appendChild(quitar);
+      contenedor.appendChild(tarjeta);
+    });
+
+    if (contador) {
+      contador.textContent = recepcionState.fotos.length + ' de 3 fotos (mínimo 1)';
+    }
+  }
+
+  function actualizarVisitaRecepcion() {
+    const hint = document.getElementById('rec-visita-hint');
+
+    if (!hint) {
+      return;
+    }
+
+    const visita = recepcionState.visita;
+
+    if (!visita) {
+      hint.textContent = 'Selecciona «Recepción a Domicilio» y valida con GPS o captura el Plan B.';
+      return;
+    }
+
+    if (visita.estatus === 'REFERENCIA_MANUAL' || visita.planB || visita.requierePlanB) {
+      const referencia = visita.planB ||
+        { calle: visita.calle || '', colonia: visita.colonia || '' };
+
+      hint.textContent = 'RN-03: Plan B capturado — ' + referencia.calle + ', ' +
+        referencia.colonia + '. Sin coordenadas verificadas.';
+    } else if (visita.ubicacion_discrepante) {
+      hint.textContent = 'RN-03: ubicación discrepante (' + visita.distanciaMetros +
+        ' m del domicilio). Nota aclaratoria: ' +
+        (visita.notaAclaratoria ? 'capturada.' : 'FALTA — escríbela en la tarjeta de visita.');
+    } else {
+      hint.textContent = 'RN-03: visita conforme (' + visita.distanciaMetros +
+        ' m del domicilio, precisión ' + visita.precisionMetros + ' m).';
+    }
+  }
+
+  function cargarCatalogoRecepcion(container) {
+    const api = getBusiness();
+    const select = container.querySelector('#rec-servicio');
+
+    if (!api || !select) {
+      if (select) {
+        select.innerHTML = '<option value="">BusinessLogic no disponible</option>';
+      }
+      return Promise.resolve([]);
+    }
+
+    return Promise.resolve()
+      .then(function() { return api.obtenerCatalogo(); })
+      .then(function(catalogo) {
+        const lista = Array.isArray(catalogo) ? catalogo : [];
+
+        if (lista.length === 0) {
+          return Promise.resolve(api.sembrarCatalogoDemo())
+            .then(function(resultado) { return (resultado && resultado.catalogo) || []; });
+        }
+
+        return lista;
+      })
+      .then(function(lista) {
+        recepcionState.catalogo = Array.isArray(lista) ? lista : [];
+
+        let html = '<option value="">Selecciona un servicio...</option>';
+        recepcionState.catalogo.forEach(function(servicio) {
+          html += '<option value="' + escapeHtml(servicio.codigoServicio) + '">' +
+            escapeHtml(servicio.nombre || servicio.codigoServicio) + '</option>';
+        });
+        select.innerHTML = html;
+
+        return recepcionState.catalogo;
+      })
+      .catch(function(error) {
+        console.error('[Recepción] No se pudo cargar el catálogo:', error);
+        return [];
+      });
+  }
+
+  function recalcularRecepcion(container) {
+    const api = getBusiness();
+    const serie = container.querySelector('#rec-serie');
+    const servicio = container.querySelector('#rec-servicio');
+    const anticipo = container.querySelector('#rec-anticipo');
+    const garantia = container.querySelector('#rec-garantia');
+    const resumen = container.querySelector('#rec-resumen');
+
+    if (!api || !serie || !servicio || !resumen) {
+      return Promise.resolve(null);
+    }
+
+    const numeroSerie = String(serie.value || '').trim();
+    const codigoServicio = String(servicio.value || '').trim();
+    const token = ++recepcionState.secuencia;
+
+    if (!numeroSerie || !codigoServicio) {
+      recepcionState.cotizacion = null;
+      if (garantia) { garantia.textContent = 'Ingresa serie y servicio para cotizar (RN-04/RN-05).'; }
+      resumen.innerHTML = '<p class="bl-empty">Selecciona un servicio y captura el anticipo.</p>';
+      return Promise.resolve(null);
+    }
+
+    if (garantia) {
+      garantia.textContent = 'Consultando garantía por número de serie…';
+    }
+
+    return Promise.resolve()
+      .then(function() { return api.detectarGarantia(numeroSerie); })
+      .then(function(resultado) {
+        if (token !== recepcionState.secuencia) {
+          return null;
+        }
+
+        recepcionState.garantia = resultado;
+
+        if (garantia) {
+          garantia.textContent = resultado && resultado.esGarantia
+            ? 'RN-04: garantía activa (entrega previa hace ' + resultado.diasTranscurridos +
+              ' días). Mano de obra $0.00.'
+            : 'RN-04: sin garantía detectada para este número de serie.';
+        }
+
+        return api.calcularCotizacion({
+          numeroSerie: numeroSerie,
+          codigoServicio: codigoServicio,
+          esGarantia: !!(resultado && resultado.esGarantia),
+          anticipoPagado: anticipo ? Number(anticipo.value) || 0 : 0
+        });
+      })
+      .then(function(cotizacion) {
+        if (token !== recepcionState.secuencia || !cotizacion) {
+          return null;
+        }
+
+        recepcionState.cotizacion = cotizacion;
+        const errores = api.validarAnticipo ? api.validarAnticipo(cotizacion) : [];
+
+        resumen.innerHTML =
+          '<p><strong>' + escapeHtml(cotizacion.nombreServicio) + '</strong></p>' +
+          '<p>Total: ' + formatMoney(cotizacion.costoTotal) +
+          ' · Anticipo mínimo: ' + formatMoney(cotizacion.anticipoMinimo) +
+          ' · Saldo: ' + formatMoney(cotizacion.saldoPendiente) + '</p>' +
+          (errores.length > 0
+            ? '<p class="bl-note warn">' + escapeHtml(errores.join(' | ')) + '</p>'
+            : '<p class="bl-note ok">RN-05: anticipo correcto.</p>');
+
+        return cotizacion;
+      })
+      .catch(function(error) {
+        if (token !== recepcionState.secuencia) {
+          return null;
+        }
+
+        recepcionState.cotizacion = null;
+        resumen.innerHTML = '<p class="bl-note warn">' +
+          escapeHtml(error && error.message ? error.message : String(error)) + '</p>';
+        return null;
+      });
+  }
+
+  function sincronizarCoordenadasVisita(container) {
+    const lat = container.querySelector('#rec-lat-dom');
+    const lon = container.querySelector('#rec-lon-dom');
+    const visitaLat = document.getElementById('visita-lat-dom');
+    const visitaLon = document.getElementById('visita-lon-dom');
+
+    if (visitaLat) { visitaLat.value = lat ? String(lat.value || '').trim() : ''; }
+    if (visitaLon) { visitaLon.value = lon ? String(lon.value || '').trim() : ''; }
+  }
+
+  function actualizarVisitaPorServicio(container) {
+    const api = getBusiness();
+    const servicio = container.querySelector('#rec-servicio');
+    const destino = container.querySelector('#rec-visita-container');
+
+    if (!servicio || !destino) {
+      return;
+    }
+
+    const esDomicilio = !!(api && typeof api.esServicioDomicilio === 'function' &&
+      api.esServicioDomicilio({ codigoServicio: String(servicio.value || '').trim() }));
+
+    if (!esDomicilio) {
+      destino.textContent = '';
+      recepcionState.visita = null;
+      if (window.TechFixVisita && typeof window.TechFixVisita.reiniciar === 'function') {
+        window.TechFixVisita.reiniciar();
+      }
+      actualizarVisitaRecepcion();
+      return;
+    }
+
+    if (!destino.querySelector('.visita-card') &&
+        window.TechFixVisita && typeof window.TechFixVisita.montar === 'function') {
+      window.TechFixVisita.montar(destino);
+    }
+
+    sincronizarCoordenadasVisita(container);
+    actualizarVisitaRecepcion();
+  }
+
+  function mostrarErroresRecepcion(container, errores) {
+    const bloque = container.querySelector('#rec-errores');
+
+    if (!bloque) {
+      return;
+    }
+
+    if (!errores || errores.length === 0) {
+      bloque.textContent = '';
+      bloque.classList.add('hidden');
+      return;
+    }
+
+    bloque.innerHTML = errores.map(function(error) {
+      return '<p>' + escapeHtml(error) + '</p>';
+    }).join('');
+    bloque.classList.remove('hidden');
+  }
+
+  function renderRecepcion(container) {
+    const api = getBusiness();
+
+    if (!api) {
+      renderModuleError(container, 'BusinessLogic');
+      return;
+    }
+
+    recepcionState.fotos = [];
+    recepcionState.visita = null;
+    recepcionState.cotizacion = null;
+
+    container.innerHTML = [
+      '<div class="bl-view-head"><div>',
+      '  <h2>📋 Recepción de Equipos</h2>',
+      '  <p class="bl-muted">Captura cliente, domicilio, equipo y evidencia. ',
+      '  RN-01/RN-02 exigen 1 a 3 fotos comprimidas; RN-03 valida la visita a domicilio; ',
+      '  RN-04 detecta garantía y RN-05 calcula el anticipo.</p>',
+      '</div></div>',
+      '<div class="bl-grid-2">',
+      '  <section class="bl-card">',
+      '    <h3>1. Cliente, domicilio y servicio</h3>',
+      '    <div class="bl-field"><label for="rec-cliente">Cliente</label>',
+      '      <input id="rec-cliente" type="text" autocomplete="off" placeholder="Nombre del cliente" /></div>',
+      '    <div class="bl-field"><label for="rec-telefono">Teléfono (opcional)</label>',
+      '      <input id="rec-telefono" type="tel" autocomplete="off" placeholder="10 dígitos" /></div>',
+      '    <div class="bl-field"><label for="rec-direccion">Dirección del domicilio</label>',
+      '      <input id="rec-direccion" type="text" autocomplete="off" placeholder="Calle, número y colonia" /></div>',
+      '    <div class="bl-grid-2">',
+      '      <div class="bl-field"><label for="rec-lat-dom">Latitud domicilio</label>',
+      '        <input id="rec-lat-dom" type="number" step="any" placeholder="19.4326" /></div>',
+      '      <div class="bl-field"><label for="rec-lon-dom">Longitud domicilio</label>',
+      '        <input id="rec-lon-dom" type="number" step="any" placeholder="-99.1332" /></div>',
+      '    </div>',
+      '    <div class="bl-field"><label for="rec-servicio">Servicio del catálogo</label>',
+      '      <select id="rec-servicio"><option value="">Cargando catálogo...</option></select>',
+      '      <small class="bl-hint">«Recepción a Domicilio» activa la validación RN-03.</small></div>',
+      '    <div id="rec-visita-container"></div>',
+      '    <p id="rec-visita-hint" class="bl-hint"></p>',
+      '    <div class="bl-field"><label for="rec-anticipo">Anticipo recibido (MXN)</label>',
+      '      <input id="rec-anticipo" type="number" min="0" step="0.01" value="0" inputmode="decimal" /></div>',
+      '    <p id="rec-garantia" class="bl-hint">Ingresa serie y servicio para detectar garantía.</p>',
+      '    <div id="rec-resumen" class="bl-summary">',
+      '      <p class="bl-empty">Selecciona un servicio para ver la cotización.</p></div>',
+      '  </section>',
+      '  <section class="bl-card">',
+      '    <h3>2. Datos del equipo</h3>',
+      '    <div class="bl-field"><label for="rec-serie">Número de serie</label>',
+      '      <input id="rec-serie" type="text" autocomplete="off" placeholder="Ej. SN-123456" /></div>',
+      '    <div class="bl-grid-2">',
+      '      <div class="bl-field"><label for="rec-tipo">Tipo de equipo</label>',
+      '        <input id="rec-tipo" type="text" placeholder="Celular, laptop, tablet…" /></div>',
+      '      <div class="bl-field"><label for="rec-marca">Marca</label>',
+      '        <input id="rec-marca" type="text" placeholder="Marca" /></div>',
+      '    </div>',
+      '    <div class="bl-field"><label for="rec-modelo">Modelo</label>',
+      '      <input id="rec-modelo" type="text" placeholder="Modelo" /></div>',
+      '    <div class="bl-field"><label for="rec-falla">Falla reportada</label>',
+      '      <textarea id="rec-falla" rows="3" placeholder="Describe el problema"></textarea></div>',
+      '    <div class="bl-field"><label for="rec-accesorios">Accesorios recibidos (separados por coma)</label>',
+      '      <input id="rec-accesorios" type="text" placeholder="Cargador, funda, audífonos" /></div>',
+      '    <div class="bl-field"><label for="rec-condicion">Condición estética</label>',
+      '      <textarea id="rec-condicion" rows="2" placeholder="Rayas, golpes, marcas visibles"></textarea></div>',
+      '    <h3>3. Evidencia fotográfica (RN-01 / RN-02)</h3>',
+      '    <p class="bl-hint">Toma de 1 a 3 fotos en vivo (frontal, trasera y detalle de daño). ',
+      '    Estas fotos protegen el estado estético del equipo y evitan disputas sobre cómo se recibió.</p>',
+      '    <div id="camara-recepcion-container"></div>',
+      '    <div id="rec-fotos" class="rec-fotos"></div>',
+      '    <p id="rec-fotos-contador" class="bl-hint">0 de 3 fotos (mínimo 1)</p>',
+      '    <div id="rec-errores" class="bl-inline-error hidden"></div>',
+      '    <div class="bl-actions">',
+      '      <button type="button" class="btn btn-success" id="rec-registrar">Registrar recepción</button>',
+      '    </div>',
+      '  </section>',
+      '</div>'
+    ].join('');
+
+    wireRecepcion(container);
+    renderizarFotosRecepcion();
+    actualizarVisitaRecepcion();
+
+    if (window.TechFixCamara && typeof window.TechFixCamara.montar === 'function') {
+      window.TechFixCamara.montar(container.querySelector('#camara-recepcion-container'));
+    }
+
+    cargarCatalogoRecepcion(container).then(function() {
+      recalcularRecepcion(container);
+    });
+  }
+
+  function wireRecepcion(container) {
+    const serie = container.querySelector('#rec-serie');
+    const servicio = container.querySelector('#rec-servicio');
+    const anticipo = container.querySelector('#rec-anticipo');
+    const latDom = container.querySelector('#rec-lat-dom');
+    const lonDom = container.querySelector('#rec-lon-dom');
+    const fotos = container.querySelector('#rec-fotos');
+    const registrar = container.querySelector('#rec-registrar');
+
+    if (serie) { serie.addEventListener('input', function() { recalcularRecepcion(container); }); }
+    if (anticipo) { anticipo.addEventListener('input', function() { recalcularRecepcion(container); }); }
+    if (servicio) {
+      servicio.addEventListener('change', function() {
+        actualizarVisitaPorServicio(container);
+        recalcularRecepcion(container);
+      });
+    }
+    if (latDom) { latDom.addEventListener('input', function() { sincronizarCoordenadasVisita(container); }); }
+    if (lonDom) { lonDom.addEventListener('input', function() { sincronizarCoordenadasVisita(container); }); }
+
+    if (fotos) {
+      fotos.addEventListener('click', function(event) {
+        let destino = event.target;
+
+        while (destino && destino !== fotos && !destino.hasAttribute('data-indice')) {
+          destino = destino.parentNode;
+        }
+
+        if (!destino || destino === fotos) {
+          return;
+        }
+
+        const indice = Number(destino.getAttribute('data-indice'));
+        if (!isNaN(indice) && indice >= 0 && indice < recepcionState.fotos.length) {
+          recepcionState.fotos.splice(indice, 1);
+          renderizarFotosRecepcion();
+        }
+      });
+    }
+
+    if (registrar) {
+      registrar.addEventListener('click', function() {
+        registrarOrdenDesdeRecepcion(container);
+      });
+    }
+  }
+
+  function registrarOrdenDesdeRecepcion(container) {
+    const api = getBusiness();
+
+    if (!api) {
+      return;
+    }
+
+    function valor(id) {
+      const elemento = container.querySelector('#' + id);
+      return elemento ? String(elemento.value || '').trim() : '';
+    }
+
+    const cliente = valor('rec-cliente');
+    const telefono = valor('rec-telefono');
+    const direccion = valor('rec-direccion');
+    const latDom = valor('rec-lat-dom');
+    const lonDom = valor('rec-lon-dom');
+    const numeroSerie = valor('rec-serie');
+    const tipoEquipo = valor('rec-tipo') || 'Equipo';
+    const marca = valor('rec-marca');
+    const modelo = valor('rec-modelo');
+    const falla = valor('rec-falla');
+    const accesorios = valor('rec-accesorios');
+    const condicion = valor('rec-condicion');
+    const codigoServicio = valor('rec-servicio');
+    const anticipo = Number(valor('rec-anticipo')) || 0;
+    const esDomicilio = !!(api && typeof api.esServicioDomicilio === 'function' &&
+      api.esServicioDomicilio({ codigoServicio: codigoServicio }));
+    const errores = [];
+
+    if (!cliente) { errores.push('El nombre del cliente es obligatorio.'); }
+    if (!numeroSerie) { errores.push('El número de serie del equipo es obligatorio (RN-04).'); }
+    if (!falla) { errores.push('La falla reportada es obligatoria.'); }
+    if (!codigoServicio) { errores.push('Selecciona un servicio del catálogo.'); }
+    if (recepcionState.fotos.length < 1) {
+      errores.push('RN-01: captura al menos 1 foto en vivo antes de registrar.');
+    }
+    if (recepcionState.fotos.length > 3) {
+      errores.push('RN-01: máximo 3 fotografías por recepción.');
+    }
+    if (!recepcionState.cotizacion) {
+      errores.push('Calcula la cotización antes de registrar (RN-04/RN-05).');
+    }
+    if (esDomicilio && !recepcionState.visita) {
+      errores.push('RN-03: valida la visita con GPS o captura el Plan B (calle y colonia).');
+    }
+
+    mostrarErroresRecepcion(container, errores);
+
+    if (errores.length > 0) {
+      showToast('Revisa los campos marcados.', 'warning');
+      return;
+    }
+
+    const orden = {
+      folioOrden: generarFolioOrden(),
+      origenRegistro: 'recepcion',
+      recepcionCompleta: true,
+      cliente: {
+        nombre: cliente,
+        telefono: telefono,
+        direccion: direccion,
+        latitudDomicilio: latDom,
+        longitudDomicilio: lonDom
+      },
+      clienteNombre: cliente,
+      tipoRecepcion: esDomicilio ? 'domicilio' : 'taller',
+      equipo: {
+        tipo: tipoEquipo,
+        marca: marca,
+        modelo: modelo,
+        numeroSerie: numeroSerie,
+        accesoriosRecibidos: accesorios.split(',').map(function(parte) {
+          return String(parte).trim();
+        }).filter(function(parte) { return parte.length > 0; }),
+        condicionEstetica: condicion,
+        fotosEvidenciaBase64: recepcionState.fotos
+      },
+      numeroSerie: numeroSerie,
+      fallaReportada: falla,
+      codigoServicio: codigoServicio,
+      anticipoPagado: anticipo,
+      estatusReparacion: 'recibido',
+      fotosEvidenciaBase64: recepcionState.fotos,
+      coordenadasIngreso: null,
+      validacionVisita: recepcionState.visita,
+      pruebaFuncionalSalida: false
+    };
+
+    const boton = container.querySelector('#rec-registrar');
+    if (boton) {
+      boton.disabled = true;
+      boton.textContent = 'Registrando...';
+    }
+
+    api.registrarOrden(orden).then(function(resultado) {
+      showToast(
+        'Recepción ' + resultado.folioOrden + ' guardada. Quedó pendiente de sincronización.',
+        'success'
+      );
+
+      if (window.TechFixCamara && typeof window.TechFixCamara.ocultar === 'function') {
+        window.TechFixCamara.ocultar();
+      }
+      if (window.TechFixVisita && typeof window.TechFixVisita.reiniciar === 'function') {
+        window.TechFixVisita.reiniciar();
+      }
+
+      solicitarSincronizacionTrasGuardar();
+      renderRecepcion(container);
+    }, function(error) {
+      const detalle = error && error.detalle && error.detalle.errores
+        ? error.detalle.errores
+        : [error && error.message ? error.message : String(error)];
+
+      mostrarErroresRecepcion(container, detalle);
+      showToast('No se registró la recepción. Revisa RN-01 a RN-05.', 'error');
+
+      if (boton) {
+        boton.textContent = 'Registrar recepción';
+        boton.disabled = false;
+      }
+    });
+  }
+
   // MÓDULO 4: COTIZADOR DE SERVICIOS
   // =========================================================================
 
